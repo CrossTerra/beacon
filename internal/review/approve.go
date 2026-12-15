@@ -85,6 +85,7 @@ type approvalCard struct {
 	GmailReview                    *approval.GmailReview
 	HubSpotReview                  *approval.HubSpotReview
 	FromList                       bool
+	Loop                           *loopStatement
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -201,6 +202,17 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		}
 		selected = models[0]
 	}
+	var loopBuilder, loopReviewer string
+	if _, b := r.PostForm["builder_model"]; b || r.PostForm.Has("reviewer_model") {
+		ok := len(proposals) == 1
+		if ok {
+			loopBuilder, loopReviewer, ok = s.loopSelection(r, proposals[0])
+		}
+		if !ok {
+			http.Error(w, "model selection refused", http.StatusBadRequest)
+			return
+		}
+	}
 	creds, err := passkey.List(s.state)
 	if err != nil || len(creds) == 0 {
 		refused(w, "Resolve approval", approval.Refusal{Code: "no_passkey"})
@@ -232,6 +244,10 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			candidate.Params = maps.Clone(p.Params)
 			candidate.Params["model"] = selected
 		}
+		if p.Type == approval.ReviewLoop {
+			// Freeze starts no model check: resolution reads only recorded passes (DEC-105).
+			candidate = loopCandidate(p, loopBuilder, loopReviewer)
+		}
 		timing.Deadline = false
 		resolved, err := s.resolveSelection(ctx, candidate)
 		if freezeStopped(w, ctx) {
@@ -257,7 +273,12 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		if len(proposals) > 1 {
 			item.pins = append(item.pins, resolved.Pin) // in item order; nil for provider actions
 		}
-		f, err := resolved.Freeze(p, selected)
+		var f approval.Frozen
+		if p.Type == approval.ReviewLoop {
+			f, err = resolved.FreezeLoop(p, loopBuilder, loopReviewer)
+		} else {
+			f, err = resolved.Freeze(p, selected)
+		}
 		if err != nil {
 			freezeRefused(w, timing, err, false)
 			return
@@ -273,6 +294,9 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
 			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview, HubSpotReview: resolved.HubSpotReview, FromList: item.fromList})
+		if p.Type == approval.ReviewLoop {
+			cards[len(cards)-1].Loop = loopView(nil, &f)
+		}
 	}
 	if freezeStopped(w, ctx) {
 		return

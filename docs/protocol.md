@@ -50,9 +50,18 @@ Names are append-only within a contract `format`; removing a name or changing it
 `required_for_pairing`, or `description` requires a format increase. Capability names and contract
 formats determine compatibility, not a comparison of server versions or commits.
 
-Format 2 still lists `attention.read`, its `attention …` calls and the `reader` bearer for that reason.
+Formats 2 and 3 still list `attention.read`, its `attention …` calls and the `reader` bearer for that reason.
 Beacon no longer makes these calls (DEC-87) and reports no capability gap when a server omits
-`attention.read`; they can go at the next format increase.
+`attention.read`. Format 3 kept them so that it changes only the review loop's records; they can go at a
+later format increase.
+
+`attention.get` and `attention.owed` describe Signal's `get_attention` tool and its `GET` and `POST /api/attention`
+routes, so that a server can advertise them. `attention.get` covers the tool and routes: what changed since the
+caller's last look, with counts for the rest, optional text, look marks and continuation. `attention.owed` covers
+filling the reply's `owed` section from the person's commitments; a server that declines it reports that section
+as unavailable. Neither is required for pairing. No Beacon feature uses them yet: Beacon makes no `/api/attention`
+call, an assistant's `get_attention` call is forwarded like any other tool call through `beacon mcp`, and
+Beacon reports no capability gap when a server omits either name.
 
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
@@ -118,6 +127,8 @@ then 64 lowercase hexadecimal digits unless noted otherwise. This is the subset 
 | `params_hash`, `approved_params_hash` | `{type, params, salt}`. Freeze uses the approved parameters (including the selected agent model, and optional `worktree` or `continue`). Local read-back state and display labels are not in the statement. |
 | `approved_hash` | `{id, type, params, origin, account, destination, salt}`. `origin` is null for an agent run. Local runner setup, provider evidence mode and draft reasons are not hash inputs. |
 | Window `statement_hash` | `{v:1, kind:"window", person, journal, scope:"all", not_after, approved, salt}`. `approved` is an ordered, possibly empty array of `{proposal, approved_hash}`. The end time is in UTC with milliseconds; Beacon grants at most three hours. An opening sheet is not a blanket assertion over later Signal messages. |
+| Review loop `params_hash` | `{type:"agent.review_loop", params, salt}` over the normalized statement parameters the proposer sent (intake writes every default, as it normalizes a merge deadline). The limits texts are not parameters. |
+| Review loop `approved_params_hash`, `approved_hash` | `approved_params_hash` is `{type, params, salt}` over the approved parameters, which differ from the proposal only by a model edit (`builder.model`, `reviewer.model`). `approved_hash` is `{id, type, params, limits, origin, account, destination, salt}`: `limits` is `{builder, review}`, the released limits texts bound at freeze; `origin` is the GitHub API origin; `account` is the write-token login; `destination` is `{repository_node, pr_node, base, branch, checkout_id, read_account, write_account}`, with `pr_node` null when the loop creates the PR and both tokens' `/user` IDs. Directory identities (device and inode) stay local and are never hashed or sent. See [review loop records](#review-loop-records). |
 | `answer_hash` | `{question, answers}`. Each answer binds its prompt `header`, `selected` labels in order, and nonempty `custom` after JavaScript-style trimming. Even custom-only answers bind `selected:[]`. The wire answers omit `header`. Beacon freezes only answerable unsealed questions from the dedicated inbox, validates label membership and uniqueness and counts custom text against a 4,000 UTF-16-unit cap. |
 | Draft `proposal_sha256` | `{subject, proposal, change, diff}`. `diff` must have exactly `before` and `after`. The canonical `change.item` must equal `diff.after`; a withdrawal has a before item and null after and can omit `change.item`. Beacon checks ID, scope, proposer, pending disposition and change fields before review. Optional envelope `provenance` is display-only and excluded. |
 | `batch_sha256` | Array of `{proposal, proposal_sha256}` sorted by proposal ID, one to 50 distinct drafts in one scope, with no duplicate changed item. Outside-derived drafts require acknowledgement per draft; `sources_read` goes in the assertion, not the batch hash. |
@@ -179,6 +190,74 @@ with existing operations and record types, but not deferred merge records.
   sealed evidence note. The contract fixtures do not change.
   See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).
+
+### Review loop records
+
+Contract format **3** adds the optional `records.review_loop` capability for the phase 17 review loop
+(`agent.review_loop`). The `/api/app-records` route and version-one envelope do not change, and there is no new
+Signal route. Unlike existing record types, these records have no unknown-list fallback: each one, the loop's
+and every child's, is sent only while a known discovery list advertises a format between 3 and Beacon's current
+format, inclusive, and both `app_records` and `records.review_loop`. Otherwise it waits unsent, including when
+the capability is withdrawn mid-loop. Formats 1 and 2 remain compatible with existing operations and record
+types. Delivery is default-deny: only the loop's explicit opt-in, fixed at its intake, delivers the loop and its
+children, which copy the loop's choice whatever their own action types would choose (a PR creation the loop
+makes is not opted in on its own). The opt-in setting arrives with the engine; until then every loop record stays
+local. The socket does not accept `agent.review_loop` yet.
+
+Because the service sends no loop records yet, Beacon reports no capability gap when a server omits
+`records.review_loop`, as it does for `attention.get` and `attention.owed`. That changes nothing about delivery:
+loop records still require the capability as above. Phase 17 slice 4, which wires the review loop into the service,
+removes this exception, so a server without `records.review_loop` is then a capability gap and loop records stay local.
+
+- **The statement.** `app.action.proposed` seals the normalized parameters: `repo`, `base`, `branch`, exactly one
+  of `pr` or `create` (`title`, `body`), `checkout`, `builder` (`worktree`, `create_at` or null, `model`,
+  `prompt`), `reviewer` (`worktree`, `create_at` or null, `model`), `templates` (`review`, `fix`, `gate_fix`,
+  `update`), `caps` (`review_rounds`, `gate_rounds`, `runs`), `fix_nits`, `bugbot_wait_minutes`, `merge`
+  (`mode`, and `method` or null when `off`) and `deadline`. Its proposer is never a verified run.
+  `app.action.approved` adds `deadline` and `edited` (a subset of `builder.model` and `reviewer.model`) and seals
+  the approved `params`, `limits`, `origin`, `account`, `destination` and, after an edit, `original_models`
+  (`builder`, `reviewer`), naming exactly the roles in `edited`. `pr_node` is a node ID with `pr` and null with
+  `create`. The [hashes](#what-beacon-binds) bind all of them. Only the first freeze accepts model edits; a loop
+  that needs reapproval reuses its persisted statement exactly, so its hashes do not change.
+- **Independence.** The two models are not independent, and the statement is refused with
+  `review_not_independent`, when any lowercased path segment other than the final model name of one equals
+  any such segment of the other: `Anthropic/x` and `anthropic/x`, or `openrouter/anthropic/x` and
+  `anthropic/y`. A reasoning-effort suffix does not separate them. This comparison normalizes nothing
+  else: model IDs are hashed and recorded exactly (DEC-50).
+- **The loop's lifecycle** is on `review-loop:{handle}:{proposal ID without apr_}`: `.proposed`, `.approved`,
+  `.declined`, `.withdrawn` and `.expired` before it runs, and `.needs_reapproval` with reason `restart`.
+  A running loop records no `.started`, `.executed` or `.failed`.
+- **`app.loop.step`** carries plain `phase` (`prepare`, `build`, `open_pr`, `review`, `fix`, `gates`, `merge`,
+  `merge_wait`), `round`, the pinned `head`, the last `verdict` (`approve`, `approve_with_nits`,
+  `request_changes`) with the `verdict_head` it named, `gate_reasons` when read, `children` (the proposal IDs
+  this step started or waits on) and `needs_person`. It carries no report text, prompt or path.
+- **`app.loop.ended`** carries `outcome`: `merged` (with `head` and the merge `native` ID), `approved` (with
+  `head`), `stopped` (with a stop `reason`), `expired` (reason `deadline`) or `declined` (reason `declined`,
+  for Cancel loop). The stop reasons are `cap_review_rounds`, `cap_gate_rounds`, `cap_runs`, `run_failed`
+  (Beacon's code in a separate `error`), `model_unavailable`, `worktree_failed`, `reviewer_worktree_dirty`,
+  `partial_clone_unsupported`, `verdict_unreadable`, `verdict_head_mismatch`, `build_pushed_nothing`,
+  `fix_pushed_nothing`, `history_rewritten`, `head_moved_externally`, `pr_closed`, `pr_merged_elsewhere`,
+  `pr_draft`, `pr_not_created`, `base_changed`, `identity_changed`, `changes_requested`, `bugbot_disputed`,
+  `bugbot_not_run`, `bugbot_resolution_unavailable`, `checks_stalled`, `merge_expired` and `merge_blocked`.
+  Intake and freeze refusals (for example `limits_unavailable` or `template_placeholder`) are local replies,
+  never record fields.
+- **Children** keep their own subjects and record types, with their own loop variants. Every child record names
+  the loop's proposal ID: a proposal in `proposer.loop` (Beacon proposes it, with no session and `verified:
+  false`), an approval in `loop` with `via: "loop"` and no edit, and every later record (start, result, runner
+  update, deferred merge update, PR creation result) in `loop`. A child run always names its worktree and never
+  continues a session; a child merge is always a when-ready merge with a deadline, so every record of it,
+  including an outcome with no gate reasons, also needs `records.merge_when_ready`; a child PR is never a draft,
+  and its result is confirmed only by the reply to the loop's own create (`confirmed_by: "reply"`), never by
+  read-back.
+- **`github.review_thread.resolve`** sends only results, on `github:pr:{lowercase repo}#{n}` with `loop`:
+  `.executed` (`native` `github:review_thread:{thread node ID}`), `.failed` (`error`) and `.outcome_unknown`
+  (`reason`). It writes and sends no thread text.
+- **`docs_only`** is a Bugbot check code, defined now for the waiver's later slice. It is in the schema's
+  `loopGateReasons`, used only by `app.loop.step` and loop child merges; ordinary merges keep `mergeGateReasons`
+  without it. Local Bugbot evidence codes are sent as `not_evaluated` in steps, as in merge records.
+
+See the [schema](../contracts/records.schema.json), the [statement hash vectors](../contracts/review-loop-hashes.json)
+and the [wire vectors](../contracts/review-loop-records.json).
 
 ### Setup and identity
 

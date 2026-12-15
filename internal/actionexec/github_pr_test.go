@@ -169,6 +169,33 @@ func TestPRCreateIntake(t *testing.T) {
 	}
 }
 
+func TestPRCreateIntakeSaturatedIsBusy(t *testing.T) {
+	f := testPR(t)
+	for range 2 {
+		leave, err := f.h.intake.enter()
+		requireOK(t, err)
+		defer leave()
+	}
+	err := f.h.validateIntake(t.Context(), f.request)
+	if code, _ := reason(err); !errors.Is(err, approval.ErrReadSlotBusy) || code != "busy" || f.readOpens != 0 {
+		t.Fatalf("got %v with %d vault opens", err, f.readOpens)
+	}
+}
+
+func TestPRCreateIntakeCountsItsReads(t *testing.T) {
+	f := testPR(t)
+	f.head = prBase
+	ctx, timing := approval.WithReviewTiming(t.Context())
+	if err := f.h.validateIntake(ctx, f.request); err != refusal("head_moved") {
+		t.Fatal(err)
+	}
+	timing.IntakeRefused(approval.PRCreate, "head_moved")
+	if line := timing.Line(false); !strings.Contains(line, " vault_reads=1 ") || !strings.Contains(line, " vault=ok reads=5 ") ||
+		!strings.HasSuffix(line, " outcome=refused code=head_moved intake=github.pr.create") {
+		t.Fatalf("intake reads not counted: %s", line)
+	}
+}
+
 func TestPRCreateExecution(t *testing.T) {
 	for _, tc := range []struct {
 		reply, state, by, code string

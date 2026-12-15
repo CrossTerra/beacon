@@ -69,6 +69,8 @@ type app struct {
 	pairTerminal        func() bool                                              // fixture terminal check
 	// beforeSetupOriginSave simulates a crash after reset and before publishing the new origin.
 	beforeSetupOriginSave func()
+	// afterActWaitCall runs after each status request of beacon act wait returns, before the deadline check.
+	afterActWaitCall func(call int)
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.

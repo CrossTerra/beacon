@@ -117,12 +117,18 @@ func (s *SignalRecords) PostRecord(ctx context.Context, b []byte) RecordAnswer {
 		return RecordAnswer{Stopped: "record:/body"}
 	}
 	policy := capabilityPolicy(ctx)
+	var caps SignalCapabilities // with no gate, the list is unknown
 	if policy.Gate != nil {
-		caps := policy.Gate()
-		for _, feature := range recordFeatures(b) {
-			if name := caps.MissingFor(feature); name != "" {
-				return RecordAnswer{Unavailable: MissingCapability(name).Error()}
-			}
+		caps = policy.Gate()
+	}
+	for _, feature := range recordFeatures(b) {
+		if name := caps.MissingFor(feature); name != "" {
+			return RecordAnswer{Unavailable: MissingCapability(name).Error()}
+		}
+		// Existing record types keep the unknown-list fallback; review loop records need a
+		// known list that advertises them.
+		if feature == reviewLoopRecordFeature && caps.Unknown() {
+			return RecordAnswer{Unavailable: MissingCapability("records.review_loop").Error()}
 		}
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(b))
@@ -156,8 +162,10 @@ func recordFeatures(b []byte) []string {
 		Metadata struct {
 			Action      Action
 			Via         string
+			Loop        string
 			Deadline    string
 			GateReasons json.RawMessage `json:"gate_reasons"`
+			Proposer    struct{ Loop string }
 		}
 		Sealed struct {
 			Metadata struct {
@@ -175,10 +183,18 @@ func recordFeatures(b []byte) []string {
 	if strings.HasPrefix(rec.Type, "app.window.") || rec.Metadata.Via == "window" {
 		features = append(features, "window_records")
 	}
+	var gates []string
+	_ = json.Unmarshal(rec.Metadata.GateReasons, &gates)
+	if strings.HasPrefix(rec.Type, "app.loop.") || rec.Metadata.Via == "loop" || rec.Metadata.Loop != "" || rec.Metadata.Proposer.Loop != "" ||
+		rec.Metadata.Action == ReviewLoop || rec.Metadata.Action == ReviewThreadResolve || slices.Contains(gates, LoopGateDocsOnly) {
+		features = append(features, reviewLoopRecordFeature)
+	}
 	switch rec.Metadata.Action {
 	case Merge:
+		// A loop merge is always deferred, so every loop-linked merge record needs the capability.
 		if rec.Sealed.Metadata.Params.WhenReady || rec.Metadata.Deadline != "" || rec.Metadata.GateReasons != nil ||
-			rec.Type == "app.action.waiting" || rec.Type == "app.action.blocked" || rec.Type == "app.action.needs_reapproval" {
+			rec.Type == "app.action.waiting" || rec.Type == "app.action.blocked" || rec.Type == "app.action.needs_reapproval" ||
+			rec.Metadata.Loop != "" || rec.Metadata.Proposer.Loop != "" {
 			features = append(features, "merge_when_ready_records")
 		}
 	case GmailSend:

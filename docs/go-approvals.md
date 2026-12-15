@@ -163,8 +163,11 @@ retries, uses the same line and shares its rate limit. Preparing the approve-all
 writes one line for the requests it tries to resolve, when there are any: `actions` counts them, reads from
 its two parallel workers are summed (so `read_ms` can exceed `batch_ms`), vault waits are not measured,
 `outcome` is `ok` when the sheet was offered for a passkey, and `code` stays empty because a request the sheet
-leaves out is not a refusal. It carries the Bugbot codes in the same way. The line has no identifiers or
-content and does not go to the approval journal or Signal.
+leaves out is not a refusal. It carries the Bugbot codes in the same way. A refused provider intake on the
+proposal socket also writes the line, ending with `intake=<type>`, under its own limit and never using these ten;
+see [intake vault waits](#intake-vault-waits).
+`step_max` can also be `repository`, `head_branch`, `open_pull_requests` or `commit_comparison` for PR
+creation reads. The line has no identifiers or content and does not go to the approval journal or Signal.
 See [development](development.md#reading-review-diagnostics) for the local log.
 
 The read token goes in `unattended.kdbx`. The write token goes in `write-github.sealed`, authenticated with
@@ -389,8 +392,11 @@ repository. Give the full 40-character lowercase SHA of the pushed `head`, a non
 256 Unicode characters), a Markdown body (up to 20,000; empty is allowed), and `true` or `false` for `draft`.
 Before saving a proposal, Beacon uses the unattended read token to verify the account, repository and branches.
 It refuses a missing branch, a moved head, or any open PR from that branch in the same repository. Intake has
-two slots, a four-second provider deadline after the vault opens, and a separate quota of 120 charges per
-rolling hour (one per vault open and one per HTTP read).
+two slots, a four-second wait for the vault, a four-second provider deadline after the vault opens, and a
+separate quota of 120 charges per rolling hour (one per vault open and one per HTTP read). Two slots in use
+answer `busy`. A read that fails or misses the provider deadline answers `unavailable`; the local
+[`review_preflight` line](#provider-credentials-and-github) shows how many reads ran and the slowest step.
+See [intake vault waits](#intake-vault-waits) for a vault that does not open in time.
 
 Review repeats those checks and shows `base ← head`, the pinned SHA, draft state and the exact title and body
 as escaped text. The diffstat shows only counts from the comparison of the observed base SHA and pinned head;
@@ -898,6 +904,110 @@ the same directory, and any beyond ten, stay as ordinary rows until the card has
 on its own shows no model choice: it keeps the interrupted run's model, and a freeze that names another model is
 refused.
 
+## Review loops
+
+`agent.review_loop` (phase 17) is one statement, approved with one passkey assertion, for taking one pull request
+from a brief to a reviewed head. **This build has no loop engine.** The proposal socket answers every
+`agent.review_loop` proposal with `{"error":"unavailable"}` and records nothing, and `beacon act types` does not
+list it. What is described below is the statement, its intake checks, the freeze and the review page that the
+engine will use; an approval records the statement and starts nothing.
+
+### The statement
+
+The proposer sends:
+
+- `repo`, `base` and `branch`;
+- exactly one of `pr` (an open pull request that is not a draft) or `create` (`{title, body}`, for a repository in
+  `github.pr_create_repositories`; the loop only ever opens a ready, non-draft pull request);
+- `checkout`, a configured checkout with a worktree root;
+- `builder`: `{worktree, create_at, model, prompt}` and `reviewer`: `{worktree, create_at, model}`. Each `worktree`
+  is a name under the checkout's worktree root, and the two differ. `create_at` is the full commit SHA Beacon
+  creates the worktree at, or null (or absent) to use a worktree that already exists;
+- `templates`: `review`, `fix`, `gate_fix` and `update`, each at most 16,000 Unicode scalars, like `builder.prompt`;
+- `caps`: `review_rounds` (1–5, default 3), `gate_rounds` (0–5, default 3) and `runs` (2–20, default 12, and at
+  least 2 + 2 × the larger round cap);
+- `fix_nits`: `first_round` (default), `always` or `never`;
+- `bugbot_wait_minutes`: 0–60, default 15;
+- `merge`: `{mode, method}`, with `mode` `include` or `off` and `method` `squash` or `merge` (null or absent with
+  `off`);
+- `deadline`: a UTC time at most 24 hours after the proposal (default 12 hours). The pending proposal expires at it.
+
+Intake writes every default into the parameters before hashing, so `params_hash` covers the normalized statement
+([protocol](protocol.md#review-loop-records)). A template may use only these placeholders; any other `{{name}}`
+refuses the statement with `template_placeholder`:
+
+| Placeholder | Allowed in |
+| --- | --- |
+| `{{repo}}`, `{{pr}}`, `{{base}}`, `{{branch}}`, `{{head}}`, `{{round}}` | every template and `builder.prompt`, except `{{pr}}` in `builder.prompt` when the loop creates the pull request |
+| `{{previous_head}}` | `review`, `fix`, `gate_fix` |
+| `{{findings}}` | `review`, `fix` |
+| `{{threads}}` | `review`, `gate_fix` |
+| `{{checks}}` | `gate_fix` |
+
+Intake also refuses, before recording anything: a supervised run's proposal (`forbidden`); two models that share a
+provider path segment, compared in lowercase (`review_not_independent`: `anthropic/x` and `Anthropic/y`, or
+`openrouter/anthropic/x` and `anthropic/y`); a model that is not configured (`model_unavailable`); a checkout
+without a worktree root (`worktree_root_unconfigured`); a worktree with `create_at` that already exists
+(`worktree_exists`) or one without it that does not pass the [worktree checks](#run-proposals) (`worktree_missing`
+and the other worktree codes); `create` for a repository that is not listed (`repository_not_configured`); and a
+`pr` that is closed (`not_open`) or a draft (`pr_draft`), read with the GitHub read token. A cap, bound or
+deadline outside its range is `invalid` at its parameter. Intake checks Git, partial clones and the builder
+branch when the engine runs Git.
+
+### Models
+
+Beacon starts no OpenCode process for a loop before you approve it. Freeze checks only that both models are in
+`agent-runs.json`, as for `agent.run` (`model_unavailable` otherwise). It does not ask the provider whether a model
+answers: any OpenCode startup loads your OpenCode configuration, whose plugins can run code. A provider refusal is
+detected when the affected model is first used: the builder's at the first build launch, the reviewer's at the
+first review launch. It stops the loop with `model_unavailable` and all subsequent launches. A builder may already
+have pushed, and in `create` mode Beacon may already have opened the pull request, before a reviewer-only refusal
+is found. This replaces an earlier design that checked each model with an OpenCode job before approval.
+
+### Review and approval
+
+The proposal page shows the whole statement: the pull request, the checkout and worktrees, both models, every
+template with the placeholders it may use, the caps, the number of launches that would reach both round caps,
+the merge mode and the deadline. It offers a **Builder model** and a **Reviewer model** select from
+`agent-runs.json`, inside the **Resolve and review** form, so the pair frozen is exactly the pair selected, and
+**Cancel loop** (decline).
+
+**Resolve and review** freezes the statement. Freeze:
+
+- checks the statement again, including independence after a model edit; the edit is recorded as
+  `builder.model` or `reviewer.model`, with the proposed models kept as `original_models`;
+- checks that both selected models are configured (`model_unavailable`);
+- reads the released routines `builder-limits` and `review-limits` with the approval-app key through the pinned
+  routine read, engineering role first, then the organization, and checks each against its release manifest.
+  The limits text of each is its first fenced `markdown` block. A missing routine, a missing or empty block, a
+  text over 16,000 scalars or an unreadable release refuses with `limits_unavailable`. `review-limits` is a new
+  routine: a deployment must release it before any loop can be frozen. Beacon does not write playbook content;
+- refuses a template whose fixed text (without its placeholders) plus the limits its children get, builder limits
+  for `builder.prompt`, `fix`, `gate_fix` and `update` and review limits for `review`, exceeds 16,000 scalars
+  (`invalid` at that template);
+- binds the targets. With the GitHub read token it reads the repository's node ID and, with `pr`, the pull
+  request's node ID, checking it is open, not a draft (`pr_draft`), on `base` and from `branch` in the same
+  repository. The API origin, the account login, and the read token's `/user` ID are bound with them; the write
+  account is the configured user the write token was checked against when it was saved, which every write checks
+  again. These go in `approved_hash` (`destination.checkout_id` is the checkout's configured name). The checkout's
+  and each existing worktree's directory identity (device and inode, by the worktree checks) are kept only in the
+  journal's frozen approval: never hashed or sent.
+
+The review page then shows the frozen statement, both limits texts, the GitHub binding and the local paths,
+one sentence saying what the approval delegates (up to `caps.runs` unsandboxed launches in the checkout and its
+two worktrees, and the listed GitHub writes, until the deadline), and with `include` that the loop will merge into
+`base` without asking again. One passkey assertion approves exactly that statement.
+
+A loop is never approved any other way: it cannot join a batch, an approve-all opening or renewal sheet or
+standing dispatch, and a supervised run cannot propose one. The approval covers nothing a loop's runs propose.
+Beacon marks every proposal made by one of a loop's runs in its journal when it records it, and checks the mark
+again on replay. A marked proposal needs its own approval: it cannot join a batch, an opening or renewal sheet or
+standing dispatch, and replay refuses a journal whose batch or window opening lists one.
+
+In this build an approved loop is shown as approved with a note that nothing starts. Beacon records the
+approval and starts nothing; the approval lapses like any approval that was not started, after the 10-minute
+start window or at a restart.
+
 ## Paired collector rules
 
 `beacon.rules` changes what an accepted paired collector sends. The [local MCP rules tools](commands.md#beacon-mcp)
@@ -1246,7 +1356,9 @@ It also reports the live window (`approval_window.open` and `not_after` if open)
 for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
 version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
-to read Gmail or rules proposals. Generic MCP proposals use ordinary socket intake, except that rules
+to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](commands.md#beacon-act) send the same
+`action-status` requests and print what this tool would return; `wait` repeats the batched request, each at
+most 40 seconds, until its condition or its own deadline. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
 omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
 
@@ -1274,6 +1386,35 @@ flight, 120 reads per hour overall and 30 per hour per identity. Verified intake
 can be reused for ten minutes. Provider preflight reads are capped at two batches of reads in flight and 120
 requests per hour, including pages. Final checks have their own budget, and recovery has a separate 60-read
 hourly budget per provider.
+
+### Intake vault waits
+
+Proposals that Beacon checks with a provider before recording them (`github.pr.create`, `agent.review_loop`
+for an existing pull request, `slack.post` with Slack configured, `gmail.send` and `hubspot.email.draft`) open
+the read credential at intake. Each waits at most four seconds for the vault; Slack's four-second intake
+deadline also covers that wait, and Gmail's and HubSpot's eight seconds cover the wait and their reads. A vault
+open cannot be cancelled, so it runs apart from the request: the intake slot is released when the request
+stops waiting. A credential is used only if it arrives before the vault wait, the intake's own deadline and any
+cancellation; one that arrives later is cleared unused. Each intake allows as many unfinished vault opens as it
+has slots (two), and takes one of those places before charging its quota. While every place belongs to an open
+that has not returned, further intakes of that type refuse with `credential_unavailable` at once, without
+spending quota, instead of `busy`. A vault that does not open in time also answers `credential_unavailable`.
+A full set of intake slots answers `busy`, as for `pr-status`. Slack placement still answers only `busy` or
+`unavailable`.
+
+Each refused or cancelled provider intake produces one local `review_preflight` line: `actions=1`, the vault
+wait and outcome, counted reads with their slowest step, and the refusal code, followed by `intake=<type>`. The
+code is the handler's own fixed code (for Slack, also when the reply says `unavailable`), or `other` if
+Beacon's review vocabulary does not list it. A request or service cancellation is logged as
+`outcome=cancelled code=cancelled`, whatever the reply said; the reply is unchanged. Refusals before any read,
+such as a disabled or unconfigured type, a supervised peer or a full proposal limit, also produce a line. A
+request that does not parse and a recorded proposal produce none.
+
+Intake lines have their own limit of ten per rolling minute and never use review's ten. An identical intake
+line (same type, outcome and code) is written at most once a minute; the next one written for it ends with
+`intake_repeats=N`, the number coalesced. A different intake refusal still gets a line unless ten intake lines
+were written in the last minute; the next intake line then ends with `intake_dropped=N`. See
+[provider credentials](#provider-credentials-and-github) for the fields.
 
 ## Browser review
 

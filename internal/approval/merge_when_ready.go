@@ -115,6 +115,16 @@ func (g MergeGates) Wire() []any {
 	return out
 }
 
+// signalWire maps local-only Bugbot evidence codes, which carry no individual conclusion, to
+// not_evaluated so the wire keeps Signal's existing vocabulary.
+func (g MergeGates) signalWire() []any {
+	switch g[3] {
+	case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
+		g[3] = "not_evaluated"
+	}
+	return g.Wire()
+}
+
 func ValidMergeStopReason(code string) bool {
 	switch code {
 	case "deadline_passed", "restart_before_dispatch", "gates_blocked", "head_moved", "final_checks_refused",

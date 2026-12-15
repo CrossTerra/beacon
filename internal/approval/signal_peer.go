@@ -30,6 +30,7 @@ const (
 	signalPeerFile            = "signal-peer.json"
 	maxPeerHistory            = 20
 	deferredMergeRecordFormat = 2
+	reviewLoopRecordFormat    = 3
 )
 
 var (
@@ -42,10 +43,19 @@ var (
 	peerVocabulary             = contracts.Capabilities()
 	peerAnyOf                  = contracts.AnyOfFeatures()
 	peerFormat                 = contracts.Format()
-	// retiredCapabilities stay in the format-2 vocabulary only because names are
+	// retiredCapabilities stay in the format-2 and format-3 vocabularies only because names are
 	// append-only within a format. No Beacon feature needs them (DEC-87), so a
 	// server that omits one has no gap.
 	retiredCapabilities = []string{"attention.read"}
+	// unusedCapabilities are published so that Signal can advertise them before any
+	// Beacon feature uses them, so a server that omits one has no gap either.
+	unusedCapabilities = []string{"attention.get", "attention.owed"}
+	// unwiredCapabilities gate a feature the service does not run yet, so a server
+	// that omits one has no gap, but the feature still needs it. Phase 17 slice 4,
+	// which wires review loops into the service, removes records.review_loop.
+	unwiredCapabilities = []string{"records.review_loop"}
+	ungatedCapabilities = slices.Concat(retiredCapabilities, unusedCapabilities)
+	gaplessCapabilities = slices.Concat(ungatedCapabilities, unwiredCapabilities)
 )
 
 type ServerBuild struct {
@@ -93,8 +103,11 @@ func (c SignalCapabilities) supportsCapability(name string) bool {
 	if !c.Has(name) {
 		return false
 	}
-	if name == "records.merge_when_ready" {
+	switch name {
+	case "records.merge_when_ready":
 		return c.Contracts.supportsFormat(deferredMergeRecordFormat, peerFormat)
+	case "records.review_loop":
+		return c.Contracts.supportsFormat(reviewLoopRecordFormat, peerFormat)
 	}
 	return c.Compatible()
 }
@@ -103,7 +116,7 @@ func (c SignalCapabilities) Missing() []CapabilityGap {
 	var gaps []CapabilityGap
 	if !c.Unknown() {
 		for _, cap := range peerVocabulary {
-			if !c.supportsCapability(cap.Name) && !slices.Contains(retiredCapabilities, cap.Name) {
+			if !c.supportsCapability(cap.Name) && !slices.Contains(gaplessCapabilities, cap.Name) {
 				features := slices.DeleteFunc(slices.Clone(cap.Features), func(feature string) bool {
 					return slices.Contains(peerAnyOf, feature) && c.MissingFor(feature) == ""
 				})
@@ -121,7 +134,7 @@ func (c SignalCapabilities) MissingFor(feature string) string {
 	anyOf := slices.Contains(peerAnyOf, feature)
 	var missing string
 	for _, cap := range peerVocabulary {
-		if !slices.Contains(cap.Features, feature) || slices.Contains(retiredCapabilities, cap.Name) {
+		if !slices.Contains(cap.Features, feature) || slices.Contains(ungatedCapabilities, cap.Name) {
 			continue
 		}
 		if c.supportsCapability(cap.Name) {

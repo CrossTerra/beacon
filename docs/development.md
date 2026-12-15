@@ -18,8 +18,8 @@ a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twic
 
 Locally, agents run `gofmt`, `go vet`, `staticcheck` and `go test -race -count=1` for changed packages.
 Set `GOEXPERIMENT=synctest` for `go vet`, `staticcheck` and tests, and `BEACON_REQUIRE_SYNCTEST=1` for tests so the
-fake-time approval deadline tests do not silently skip. The CI gates use the same environment settings; the
-race-test gate fails if those tests are not compiled. When upgrading to a Go toolchain that removes the
+fake-time deadline tests (approval deadlines and the supervisor's drain) do not silently skip. The CI gates use
+the same environment settings; the race-test gate fails if those tests are not compiled. When upgrading to a Go toolchain that removes the
 experiment, migrate the deadline tests to the stable `testing/synctest` API and remove the old build tags,
 guards and experiment setting.
 
@@ -141,6 +141,13 @@ the system's journal configuration. The owner can run:
 ```sh
 journalctl --user -u beacon.service -o cat | grep '^review_preflight ' | tail -n 10
 ```
+
+A line ending with `intake=<type>`, for example `intake=github.pr.create`, is a refused proposal at socket
+intake, not a review; see [intake vault waits](go-approvals.md#intake-vault-waits). `intake_repeats=N` counts identical
+intake lines coalesced since the last one written, and `code=cancelled` is a cancelled request. For PR creation,
+`vault=timeout` means the vault did not open in four seconds, and a `batch_ms` near the vault wait plus 4000
+with `code=unavailable` means the GitHub reads ran out of time. A complete PR creation intake makes five
+reads (more if open pull requests span pages); fewer means one failed, and `step_max` names the slowest.
 
 A line for a batch whose review of a when-ready merge reached its Bugbot gate ends with two fixed codes for the
 last such merge, for example

@@ -41,8 +41,22 @@ func SignalRecordOptIns() []string {
 	return []string{string(GmailSend), string(PRCreate), string(MergeWhenReadyRecords)}
 }
 
+// queuesSignalRecord also covers the loop engine's own kinds, "loop_step" and "loop_ended".
+// Loop children are queued only when the loop's delivery choice, copied to them at intake, allows it.
 func (p Proposal) queuesSignalRecord(kind string) bool {
-	return !mergeRetirement(kind) && !p.SignalLocalOnly && p.Type != Rules && p.Type != HubSpotDraft && (p.Type != PRCreate || kind == "executed")
+	if p.loopLinked() && !p.LoopRecords {
+		return false // default-deny: only an explicit loop opt-in delivers loop records
+	}
+	if p.SignalLocalOnly || mergeRetirement(kind) || p.Type == Rules || p.Type == HubSpotDraft {
+		return false
+	}
+	switch {
+	case kind == "loop_step" || kind == "loop_ended":
+		return p.Type == ReviewLoop
+	case p.Type == PRCreate:
+		return kind == "executed"
+	}
+	return p.Type.loopRecordKind(kind)
 }
 
 type Result struct {
@@ -78,7 +92,7 @@ func (r Result) check(action Action) error {
 		if !statusCode.matches(r.Error) || r.Native != "" {
 			return Invalid("/error")
 		}
-	} else if !(action == Merge && mergeNative.matches(r.Native) || action == PRCreate && GitHubPRNumber(r.Native) != 0 || action == Post && slackNative.matches(r.Native) || action == GmailSend && gmailNative.matches(r.Native) || action.local() && r.Native == "") {
+	} else if !(action == Merge && mergeNative.matches(r.Native) || action == PRCreate && GitHubPRNumber(r.Native) != 0 || action == Post && slackNative.matches(r.Native) || action == GmailSend && gmailNative.matches(r.Native) || action == ReviewThreadResolve && reviewThreadNative.matches(r.Native) || action.local() && r.Native == "") {
 		return Invalid("/native")
 	}
 	if action == GmailSend && (r.Evidence != "" || r.Error == "" && r.Text != "Sent through Gmail." || r.Error != "" && r.Text != "") {
@@ -103,6 +117,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	if e.Kind == "window_opened" || e.Kind == "window_ended" {
 		return windowRecord(id, e, who.Person)
 	}
+	if !s.Type.loopRecordKind(e.Kind) || s.loopLinked() && !s.validLoopChild() {
+		return nil, Invalid("/type")
+	}
 	m := Object{"proposal": s.ID, "person": who.Person, "action": string(s.Type)}
 	sealed := Object{}
 	subject := "signal:actor:" + who.Person
@@ -118,6 +135,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		if e.Kind != "executed" || e.Result == nil || GitHubPRNumber(e.Result.Native) == 0 {
 			return nil, Invalid("/subject")
 		}
+		if s.Loop != "" && e.Result.ConfirmedBy != "reply" {
+			return nil, Invalid("/confirmed_by") // a loop never adopts a PR by read-back (DEC-100)
+		}
 		subject = e.Result.Native
 	case Post:
 		if s.Slack != nil {
@@ -131,6 +151,15 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 				return nil, Invalid("/subject")
 			}
 			subject = "gmail:" + who.Handle + ":thread:" + thread
+		}
+	case ReviewLoop:
+		var err error
+		if subject, err = reviewLoopSubject(s.Proposal, who); err != nil {
+			return nil, err
+		}
+	case ReviewThreadResolve:
+		if subject = reviewThreadSubject(s.Params); subject == "" {
+			return nil, Invalid("/subject")
 		}
 	case Run:
 		if !actorHandle.matches(who.Handle) || !ValidID(s.RunnerID, "run") {
@@ -148,6 +177,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		proposer := Object{"agent": s.Agent, "verified": s.Peer.RunID != ""}
 		setText(proposer, "session", s.Session)
 		setText(proposer, "runner_id", s.Peer.RunID)
+		setText(proposer, "loop", s.Loop)
 		m["proposer"] = proposer
 		setText(m, "runner_id", s.RunnerID)
 		sealed = Object{"params": s.Params, "salt": s.Salt, "reason": s.Reason}
@@ -161,17 +191,35 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		if e.WindowSeq != 0 {
 			m["via"], m["window"] = "window", recordKey(id, e.WindowSeq)
 		}
+		if s.Loop != "" {
+			if e.WindowSeq != 0 || f.OriginalModel != "" {
+				return nil, Invalid("/metadata/via")
+			}
+			m["via"] = "loop"
+		}
 		sealed = Object{"params": f.Params, "salt": s.Salt, "origin": originValue(f.Origin), "account": f.Account, "destination": f.Destination}
 		if f.OriginalModel != "" {
 			m["edited"] = []any{"model"}
 			sealed["original_model"] = f.OriginalModel
+		}
+		if s.Type == ReviewLoop {
+			if f.Limits == nil || e.WindowSeq != 0 { // a loop is never approved through a window (DEC-100)
+				return nil, Invalid("/limits")
+			}
+			m["deadline"], m["edited"] = f.Params["deadline"], f.reviewLoopEdited()
+			sealed["limits"] = f.Limits.object()
+			if f.OriginalModels != nil {
+				sealed["original_models"] = f.OriginalModels.object()
+			}
 		}
 	case "declined", "withdrawn", "expired", "outcome_unknown", "blocked", "needs_reapproval":
 		m["reason"] = e.Reason
 		if e.Reason == BugbotNotSuccessful {
 			m["reason"] = "gates_blocked" // the Bugbot gate reason carries the detail in Signal's vocabulary
 		}
-		setText(sealed, "note", e.Note)
+		if s.Type != ReviewThreadResolve {
+			setText(sealed, "note", e.Note)
+		}
 	case "started":
 		m["approved_hash"] = s.Frozen.Hash
 	case "waiting":
@@ -184,6 +232,9 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			m["runner_id"] = s.RunnerID
 		} else {
 			m["native"] = e.Result.Native
+		}
+		if s.Type == ReviewThreadResolve {
+			break // fixed codes only: Beacon writes no thread text and sends none
 		}
 		evidence := e.Result.Evidence
 		if s.Type == Merge && s.Frozen != nil {
@@ -215,12 +266,11 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 		}
 	}
 	if e.Gates != nil {
-		gates := *e.Gates
-		switch gates[3] {
-		case BugbotCheckDelegated, BugbotCheckReview, legacyBugbotCheckNeutral, BugbotResultNotReadable:
-			gates[3] = "not_evaluated" // no individual conclusion; preserve the existing Signal enum
-		}
-		m["gate_reasons"] = gates.Wire()
+		m["gate_reasons"] = e.Gates.signalWire()
+	}
+	// Every record of a loop child names its loop: a proposal in proposer.loop, any other in loop.
+	if s.Loop != "" && e.Kind != "proposed" {
+		m["loop"] = s.Loop
 	}
 	r := Object{"version": int64(1), "key": "beacon:" + id + ":" + strconv.FormatInt(e.Seq, 10),
 		"type": recordType, "subject": subject, "occurred_at": timestamp(time.UnixMilli(e.At)), "metadata": m}

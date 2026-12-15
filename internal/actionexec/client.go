@@ -26,7 +26,9 @@ const (
 	// still wait for the vault to return, plus up to 12s for provider reads: at most 12s more.
 	readDeadline           = 12 * time.Second
 	preflightVaultDeadline = 30 * time.Second
-	actionTimeout          = 25 * time.Second
+	// Intake waits this long for the vault, then has its own provider deadline: the socket client waits ten seconds.
+	intakeVaultDeadline = 4 * time.Second
+	actionTimeout       = 25 * time.Second
 )
 
 func refusal(code string) approval.Refusal { return approval.Refusal{Code: code} }
@@ -34,6 +36,7 @@ func refusal(code string) approval.Refusal { return approval.Refusal{Code: code}
 var (
 	errProviderReadDeadline = errors.New("provider read deadline")
 	errPreflightVault       = errors.New("preflight vault deadline")
+	errIntakeVault          = errors.New("intake vault deadline")
 )
 
 func providerReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -67,6 +70,8 @@ type budget struct {
 	reads   []time.Time
 	perHour int
 	slots   chan struct{}
+	// opens bounds intake vault opens, which can outlive the request and its slot. See reserveOpen.
+	opens chan struct{}
 
 	// Foreground budgets also gate low-priority work. Never hold this lock
 	// across I/O, and never make foreground reads wait for a background batch.
@@ -75,7 +80,7 @@ type budget struct {
 }
 
 func newBudget(perHour, concurrent int) *budget {
-	return &budget{perHour: perHour, slots: make(chan struct{}, concurrent)}
+	return &budget{perHour: perHour, slots: make(chan struct{}, concurrent), opens: make(chan struct{}, concurrent)}
 }
 
 func (b *budget) enter() (func(), error) {
@@ -344,6 +349,111 @@ func (p *provider) readCredential(parent context.Context, reads *budget, chargeO
 		return keychain.Secret{}, nil, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
 	}
 	return keychain.Secret{}, nil, refusal("unavailable")
+}
+
+// reserveOpen takes one of b's places for an unfinished intake vault open. Reserve before charging quota,
+// so an intake refused here spends none. While every place is taken by an open that has not returned,
+// further intakes say the credential is unavailable rather than busy. Pass the release to intakeOpen, or
+// call it if the intake stops before opening.
+func (b *budget) reserveOpen() (func(), error) {
+	select {
+	case b.opens <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-b.opens }) }, nil
+	default:
+		return nil, approval.Refusal{Code: "credential_unavailable", Detail: "An earlier vault open has not returned."}
+	}
+}
+
+// intakeOpen opens an intake credential within intakeVaultDeadline and takes over release, the place
+// reserveOpen gave. The open cannot be cancelled, so it runs on its own goroutine and never holds the
+// caller's intake slot. The place stays taken until the open returns. A credential is returned only if it
+// arrives before both deadlines and cancellation; any other result is cleared without being used.
+func intakeOpen[T any](ctx context.Context, release func(), open func() (T, error), discard func(T)) (T, error) {
+	var zero T
+	if ctx.Err() != nil {
+		release()
+		return zero, refusal("unavailable")
+	}
+	started := time.Now()
+	vaultDeadline := started.Add(intakeVaultDeadline)
+	ctx, cancel := context.WithDeadlineCause(ctx, vaultDeadline, errIntakeVault)
+	defer cancel()
+	deadline, _ := ctx.Deadline() // the earlier of the caller's deadline and the vault's
+	timing := approval.ReviewTimingFrom(ctx)
+	type credential struct {
+		value    T
+		err      error
+		panicked bool
+	}
+	result := make(chan credential)
+	go func() {
+		var c credential
+		finished := false
+		defer func() {
+			release()
+			if !finished {
+				_ = recover() // Never retain or log the panic value or stack.
+				c = credential{err: refusal("credential_unavailable"), panicked: true}
+			}
+			if c.err != nil {
+				discard(c.value)
+				c.value = zero
+			}
+			select {
+			case result <- c:
+			case <-ctx.Done():
+				discard(c.value)
+			}
+		}()
+		c.value, c.err = open()
+		finished = true
+	}()
+	select {
+	case c := <-result:
+		// The handoff can win just before a deadline while this goroutine resumes after it.
+		if ctx.Err() == nil && time.Now().Before(deadline) {
+			if timing != nil {
+				end := approval.VaultOK
+				if c.panicked {
+					end = approval.VaultPanic
+				} else if c.err != nil {
+					end = approval.VaultFailed
+				}
+				timing.RecordVault(time.Since(started), end)
+			}
+			return c.value, c.err
+		}
+		discard(c.value)
+	case <-ctx.Done():
+	}
+	end := intakeVaultEnd(ctx, deadline, vaultDeadline)
+	if timing != nil {
+		timing.RecordVault(time.Since(started), end)
+	}
+	if end == approval.VaultTimeout {
+		return zero, approval.Refusal{Code: "credential_unavailable", Detail: "The vault did not open in time. This Mac may be busy."}
+	}
+	return zero, refusal("unavailable")
+}
+
+// intakeVaultEnd classifies an intake vault wait that did not hand over a credential in time. A timer can
+// fire while this runs, so ctx.Err is read once: if it is still nil, the effective deadline decides;
+// otherwise the cause is final.
+func intakeVaultEnd(ctx context.Context, deadline, vaultDeadline time.Time) approval.VaultTiming {
+	err := ctx.Err()
+	switch {
+	case err == nil && deadline.Equal(vaultDeadline):
+		return approval.VaultTimeout
+	case err == nil:
+		return approval.VaultCutShort // the caller's deadline came first
+	case context.Cause(ctx) == errIntakeVault:
+		return approval.VaultTimeout
+	case errors.Is(err, context.DeadlineExceeded):
+		return approval.VaultCutShort
+	default:
+		return approval.VaultFailed // cancelled
+	}
 }
 
 type answer struct {

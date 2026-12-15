@@ -34,6 +34,8 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 		{"merge_when_ready_records", []string{"records.merge_when_ready"}, "app_records"},
 		{"merge_when_ready_records", []string{"app_records"}, "records.merge_when_ready"},
 		{"merge_when_ready_records", []string{"app_records", "records.merge_when_ready"}, ""},
+		{"review_loop_records", []string{"app_records"}, "records.review_loop"},
+		{"review_loop_records", []string{"app_records", "records.review_loop"}, ""},
 	} {
 		c := SignalCapabilities{Status: SignalCapabilitiesKnown, Contracts: &PeerContracts{Formats: []int{peerFormat}}, Names: tc.names}
 		if got := c.MissingFor(tc.feature); got != tc.missing {
@@ -54,23 +56,28 @@ func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 }
 
 func TestRetiredCapabilityLeavesNoGap(t *testing.T) {
-	for _, name := range retiredCapabilities {
+	for _, name := range gaplessCapabilities {
 		if !slices.ContainsFunc(peerVocabulary, func(c contracts.Capability) bool { return c.Name == name }) {
-			t.Fatalf("retired capability %q is not in the format-%d vocabulary", name, peerFormat)
+			t.Fatalf("retired or unused capability %q is not in the format-%d vocabulary", name, peerFormat)
 		}
 	}
-	c, err := parseSignalCapabilities([]byte(egresstest.CapabilitiesReply(t, retiredCapabilities...)))
+	c, err := parseSignalCapabilities([]byte(egresstest.CapabilitiesReply(t, gaplessCapabilities...)))
 	must(t, err)
-	if !c.Compatible() || c.Has("attention.read") {
-		t.Fatalf("fixture reply was not a compatible list without retired capabilities: %+v", c)
+	if !c.Compatible() || slices.ContainsFunc(gaplessCapabilities, c.Has) {
+		t.Fatalf("fixture reply was not a compatible list without retired or unused capabilities: %+v", c)
 	}
 	if gaps := c.Missing(); len(gaps) != 0 {
-		t.Fatalf("a server missing only retired capabilities reported gaps: %+v", gaps)
+		t.Fatalf("a server missing only retired or unused capabilities reported gaps: %+v", gaps)
 	}
 	for _, cap := range peerVocabulary {
 		for _, feature := range cap.Features {
-			if name := c.MissingFor(feature); name != "" {
-				t.Errorf("%s unavailable without retired capabilities: %s", feature, name)
+			// An unwired capability leaves no gap but still gates its feature.
+			want := ""
+			if feature == "review_loop_records" {
+				want = "records.review_loop"
+			}
+			if name := c.MissingFor(feature); name != want {
+				t.Errorf("%s without retired, unused or unwired capabilities: missing %q, want %q", feature, name, want)
 			}
 		}
 	}
@@ -103,6 +110,13 @@ func TestRecordCompatibilityByFormat(t *testing.T) {
 
 func TestPeerFormatRangeIncludesIntermediateFormats(t *testing.T) {
 	// An intermediate format stays usable after Beacon advances its format.
+	review := SignalCapabilities{Status: SignalCapabilitiesKnown, Names: []string{"app_records", "records.review_loop"}}
+	for formats, missing := range map[int]string{1: "records.review_loop", 2: "records.review_loop", 3: ""} {
+		review.Contracts = &PeerContracts{Formats: []int{formats}}
+		if got := review.MissingFor("review_loop_records"); got != missing {
+			t.Errorf("format %d: review loop records missing %q, want %q", formats, got, missing)
+		}
+	}
 	p := &PeerContracts{Formats: []int{3}}
 	if !p.supportsFormat(1, 4) || !p.supportsFormat(2, 4) || p.supportsFormat(1, 2) {
 		t.Fatal("format 3 must be supported with a current format of 4 but not 2")

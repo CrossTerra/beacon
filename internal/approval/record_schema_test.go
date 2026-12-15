@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -22,9 +23,21 @@ type recordShape struct {
 	OneOf                []*recordShape          `json:"oneOf"`
 	AnyOf                []*recordShape          `json:"anyOf"`
 	Not                  *recordShape            `json:"not"`
+	Ref                  string                  `json:"$ref"`
+	Defs                 map[string]*recordShape `json:"$defs"`
+	PrefixItems          []*recordShape          `json:"prefixItems"`
 }
 
-func (s *recordShape) accepts(v any) bool {
+func (s *recordShape) accepts(v any) bool { return s.match(v, s) }
+
+// match resolves local "#/$defs/" references against the root schema.
+func (s *recordShape) match(v any, root *recordShape) bool {
+	if s.Ref != "" {
+		def, ok := root.Defs[strings.TrimPrefix(s.Ref, "#/$defs/")]
+		if !ok || !strings.HasPrefix(s.Ref, "#/$defs/") || !def.match(v, root) {
+			return false
+		}
+	}
 	o, object := v.(Object)
 	a, array := v.([]any)
 	_, number := v.(int64)
@@ -51,20 +64,25 @@ func (s *recordShape) accepts(v any) bool {
 	}
 	for key, val := range o {
 		if rule, ok := s.Properties[key]; ok {
-			if !rule.accepts(val) {
+			if !rule.match(val, root) {
 				return false
 			}
 		} else if s.AdditionalProperties != nil && !*s.AdditionalProperties {
 			return false
 		}
 	}
-	if s.Items != nil && slices.ContainsFunc(a, func(x any) bool { return !s.Items.accepts(x) }) {
+	if s.Items != nil && slices.ContainsFunc(a, func(x any) bool { return !s.Items.match(x, root) }) {
 		return false
+	}
+	for i, rule := range s.PrefixItems {
+		if i < len(a) && !rule.match(a[i], root) {
+			return false
+		}
 	}
 	if s.OneOf != nil {
 		matches := 0
 		for _, choice := range s.OneOf {
-			if choice.accepts(v) {
+			if choice.match(v, root) {
 				matches++
 			}
 		}
@@ -72,8 +90,8 @@ func (s *recordShape) accepts(v any) bool {
 			return false
 		}
 	}
-	return (s.AnyOf == nil || slices.ContainsFunc(s.AnyOf, func(choice *recordShape) bool { return choice.accepts(v) })) &&
-		(s.Not == nil || !s.Not.accepts(v))
+	return (s.AnyOf == nil || slices.ContainsFunc(s.AnyOf, func(choice *recordShape) bool { return choice.match(v, root) })) &&
+		(s.Not == nil || !s.Not.match(v, root))
 }
 
 func TestProtocolRecordSchema(t *testing.T) {

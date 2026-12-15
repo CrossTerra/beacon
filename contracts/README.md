@@ -8,6 +8,10 @@ other `.json` file in this directory. `set_sha256` hashes the UTF-8 concatenatio
 lines in ascending filename order (two spaces, LF, including the last line). `format` is a positive integer;
 adding examples is compatible, but changing or removing an existing vector or changing the record schema
 requires a format increase. [Capability names](capabilities.json) are also append-only within a format.
+A name can be published before a Beacon feature uses it, so that a server can advertise it: `attention.get` and
+`attention.owed` describe Signal's `get_attention` tool and `/api/attention` routes, which Beacon only forwards
+through `beacon mcp`, and a server that omits them leaves no capability gap
+(see [protocol](../docs/protocol.md#server-capabilities)).
 
 Most vectors have a stable `name`, an `input`, and an `expected` object. For `canonical.json` the input is
 raw JSON text (or `raw_hex` for invalid UTF-8), so rejected inputs need not be decoded in the fixture itself.
@@ -16,13 +20,18 @@ such as a UUID, fixed key, hash, or owner ID. The format-specific vectors use th
 `hashes.json`, `window-hashes.json`, `answer-hashes.json`, and `journal.json` retain their distinct shapes.
 In `decision-hashes.json`, `input` is the decision statement, including kind, subject and version;
 `expected` pins its canonical JSON and digest. For a decline, the references in the statement are already sorted.
+`review-loop-hashes.json` pins the review loop statement: each row's `input` is the proposal ID, salt, normalized
+parameters, GitHub binding, limits texts and the models selected at freeze, and `expected` gives the canonical
+statements and digests for `params_hash`, `approved_params_hash` and `approved_hash`, or the refusal for models
+that are not independent. `review-loop-records.json` gives example wire records for format 3's
+`records.review_loop`; its rows illustrate each shape and are not one scenario.
 Journal rows describe an ordered scenario; the tests reconstruct the scenario and compare the actual wire
 bytes. The separate schema describes record shapes, not local execution authority.
 
 To update expected outputs and then refresh the manifest, run these in order from the repository root:
 
 ```sh
-go test ./internal/approval ./cmd/beacon -run 'TestProtocol|TestCanonicalHashes|TestSignal.*(Vectors|FixtureDeliveryInExactOrder)' -args -update-contracts
+go test ./internal/approval ./cmd/beacon -run 'TestProtocol|TestCanonicalHashes|TestReviewLoopHashVectors|TestSignal.*(Vectors|FixtureDeliveryInExactOrder)' -args -update-contracts
 go test ./internal/contracttest -run TestProtocolManifest -args -update-contracts
 ```
 
@@ -43,7 +52,7 @@ selectors let fixtures distinguish specialized event writes from other calls on 
 
 `calls` describes Beacon's own traffic, including calls exercised by hostile-reply and end-to-end
 tests. The `reader` bearer's calls are the exception: Beacon no longer makes them, and they stay only until
-the next format increase (see [protocol](../docs/protocol.md#server-capabilities)). `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
+a later format increase (see [protocol](../docs/protocol.md#server-capabilities)). `fixture_calls` separately describes the loopback end-to-end harness's read-back and setup
 probes; these do not extend Beacon's egress or its bearer roles.
 Top-level `request_headers` are required on checked Beacon requests, not on harness probes.
 The fixture checker compares `User-Agent` with the running build and the registered bearer role.

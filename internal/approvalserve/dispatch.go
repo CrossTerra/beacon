@@ -251,6 +251,14 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			}
 			secrets[b] = token
 		}
+		if v.Type == approval.ReviewLoop {
+			// There is no loop engine in this build. The individual approval is recorded and
+			// starts nothing: no worktree, run or GitHub write (DEC-100).
+			if len(items) != 1 {
+				return approval.ErrTransition
+			}
+			return d.j.ApproveAll(items, credentialID, challenge, d.now())
+		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			var directory *supervisor.Directory
 			if i < len(pins) {
