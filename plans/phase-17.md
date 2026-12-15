@@ -307,7 +307,7 @@ Once running, a loop stops with one fixed reason:
 | Heads and targets | `build_pushed_nothing`, `fix_pushed_nothing`, `history_rewritten`, `head_moved_externally`, `pr_closed`, `pr_merged_elsewhere`, `pr_draft` (converted to draft mid-loop), `pr_not_created` (only the pre-dispatch stop for a legacy `create` loop reaching the engine; loops do not create their PR), `base_changed`, `identity_changed` |
 | People | `changes_requested` (a human's latest review), `declined` (Cancel loop) |
 | Bugbot | `bugbot_disputed`, `bugbot_not_run`, and `bugbot_resolution_unavailable` until slice 5 |
-| Gates and merge | `checks_stalled` (90 minutes without a gate change, unreadable time included), and with `include` (after its amendment) `merge_expired` and `merge_blocked` |
+| Gates and merge | `checks_stalled` (90 minutes without a gate change; a check-run permission refusal counts, other incomplete reads do not), and with `include` (after its amendment) `merge_expired` and `merge_blocked` |
 
 ## Out of scope
 
