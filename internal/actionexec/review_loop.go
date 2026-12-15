@@ -207,8 +207,13 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 		}
 	}
 	root, err := supervisor.PinDirectory(target.checkout.Worktrees)
-	if err != nil {
+	switch {
+	case errors.Is(err, syscall.ENOENT):
 		return d, refusal("worktree_missing")
+	case errors.Is(err, syscall.ELOOP):
+		return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+	case err != nil:
+		return d, refusal("unavailable") // for example a regular file where the root should be
 	}
 	d.Root = checkoutID(root)
 	_ = root.Close()

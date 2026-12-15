@@ -837,3 +837,13 @@ func TestReviewLoopPRClaimReplay(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewLoopDirectoriesAllowCheckoutAsRoot(t *testing.T) {
+	p := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
+	b, _ := loopBindingFor(p)
+	f, err := FreezeReviewLoop(p, b, loopLimits, "", "")
+	must(t, err)
+	if _, err := f.WithDirectories(ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:2"}); err != nil {
+		t.Fatalf("a checkout as its own worktree root: %v", err)
+	}
+}

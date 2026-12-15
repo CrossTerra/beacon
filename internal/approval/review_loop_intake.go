@@ -233,7 +233,7 @@ type ReviewLoopDirectories struct {
 var directoryIdentity = pattern(`vol:[0-9]{1,20}/inode:[0-9]{1,20}`)
 
 func (d *ReviewLoopDirectories) valid(params Object) bool {
-	if d == nil || !directoryIdentity.matches(d.Checkout) || !directoryIdentity.matches(d.Root) || d.Root == d.Checkout {
+	if d == nil || !directoryIdentity.matches(d.Checkout) || !directoryIdentity.matches(d.Root) {
 		return false
 	}
 	for _, role := range []struct {

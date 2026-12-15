@@ -1284,3 +1284,32 @@ func TestReviewLoopWorktreeNamesAndRoot(t *testing.T) {
 		t.Fatalf("a replaced root: %+v %v", v.LoopState, commands(f.git.recorded()))
 	}
 }
+
+// A worktree root that is a regular file is unavailable, not missing.
+func TestReviewLoopRootThatIsAFile(t *testing.T) {
+	f := newLoopFixture(t)
+	file := filepath.Join(f.home, "root-file")
+	checkWorktreeFixture(t, os.WriteFile(file, nil, 0o600))
+	f.runs.settings.Checkouts[0].Worktrees = file
+	r := approval.Request{Type: approval.ReviewLoop, Params: loopStatement(), Reason: "r", Agent: "fixture"}
+	if err := f.h.CheckIntake(t.Context(), r); refusalCode(err) != "unavailable" {
+		t.Fatalf("intake: %v", err)
+	}
+	if _, err := f.h.Resolve(t.Context(), f.proposal(nil)); refusalCode(err) != "unavailable" {
+		t.Fatalf("freeze: %v", err)
+	}
+}
+
+// A checkout configured as its own worktree root freezes and approves: the root's identity and the
+// child's name still identify each worktree.
+func TestReviewLoopCheckoutAsItsOwnRoot(t *testing.T) {
+	f := newLoopFixture(t)
+	f.runs.settings.Checkouts[0].Worktrees = f.checkout
+	f.gitOut(f.checkout, "worktree", "add", "-q", "--detach", filepath.Join(f.checkout, "loop-reviewer"))
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	v := f.view(j, loop.ID)
+	if v.Status != approval.LoopRunning || v.Frozen.Directories.Root != v.Frozen.Directories.Checkout {
+		t.Fatalf("loop %s, directories %+v", v.Status, v.Frozen.Directories)
+	}
+}
