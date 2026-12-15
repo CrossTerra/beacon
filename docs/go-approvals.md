@@ -1194,10 +1194,11 @@ closed or merged state is reported, so it never retires a pending merge proposal
 - **`BEHIND` or `DIRTY`** merge state leads to an update round (the `update` template). Beacon never calls GitHub's
   update-branch.
 - **Waiting.** Pending checks, an absent Bugbot result, unknown mergeability or a blocked merge state keep the loop
-  reading. A head whose gate reasons do not change for 90 minutes stops the loop with `checks_stalled`. A read that
-  is unavailable or incomplete is tried again on the cadence until the deadline and does not count toward those
-  90 minutes, with one exception: a definite check-run permission refusal, with the rest of the snapshot complete,
-  counts, so a loop that is refused its check runs stops with `checks_stalled` (fail closed).
+  reading. A head whose gate reasons do not change for 90 minutes stops the loop with `checks_stalled`. The 90
+  minutes run on wall-clock time from the last change in gate reasons. A read that is unavailable or incomplete is
+  tried again on the cadence until the deadline and cannot trigger the stall itself; the next complete snapshot
+  with unchanged reasons can. One exception: a definite check-run permission refusal, when the rest of the snapshot
+  is complete, counts as a complete snapshot, so a loop refused its check runs stops with `checks_stalled`.
 - **The base.** A changed base ref stops the loop with `base_changed`, whether the identity read or a gate read
   reports it. The base branch's tip advancing does not: only a read that saw the tip advance, under the same base
   ref, between its first and final reads or between thread pages, is read again at once (up to three times), and it
