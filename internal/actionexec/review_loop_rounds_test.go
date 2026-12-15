@@ -927,3 +927,28 @@ func TestReviewLoopRunsWithSignalDown(t *testing.T) {
 		}
 	}
 }
+
+// A loop's read of its run's outcome is called once, before the outcome is recorded, with the
+// uncapped message; a run no loop registered for records its outcome unchanged.
+func TestRunFinishHandsTheLoopItsOutcomeOnce(t *testing.T) {
+	h := &RunHandler{}
+	failed := approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "exit_1"}
+	if got := h.finish("apr_01m7wyd4m0f858m2ga1850m2ga", failed, "x", true); got != failed {
+		t.Fatalf("unregistered: %+v", got)
+	}
+	var seen []string
+	h.onFinish("apr_01m7wyd4m0f858m2ga1850m2ga", func(e approval.RunnerEvent, message string, refused bool) approval.RunnerEvent {
+		seen = append(seen, message)
+		if refused {
+			e.Error = approval.ReviewLoopModelUnavailable
+		}
+		return e
+	})
+	long := "APPROVE " + strings.Repeat("a", 40) + "\n" + strings.Repeat("y", 2*maxReportText)
+	if got := h.finish("apr_01m7wyd4m0f858m2ga1850m2ga", failed, long, true); got.Error != approval.ReviewLoopModelUnavailable {
+		t.Fatalf("registered: %+v", got)
+	}
+	if got := h.finish("apr_01m7wyd4m0f858m2ga1850m2ga", failed, long, true); got != failed || len(seen) != 1 || seen[0] != long {
+		t.Fatalf("called %d times", len(seen))
+	}
+}

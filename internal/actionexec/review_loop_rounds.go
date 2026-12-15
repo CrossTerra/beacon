@@ -356,46 +356,38 @@ func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View,
 	if !round.fresh && r.state.Phase == round.phase && r.state.Round == round.round && r.state.Head == round.head && len(r.state.StepChildren) == 1 {
 		current = r.state.StepChildren[0]
 	}
-	for {
-		if current != "" {
-			v, _, err := r.e.journal.Get(current, r.h.now())
-			if err != nil {
-				return approval.View{}, loopStop{}, err
-			}
-			switch {
-			case loopRunFinished(v):
-				return v, loopStop{}, nil
-			case v.Status == "executed" && v.RunnerState != approval.RunnerClosed:
-				if v, err = r.waitRun(ctx, current); err != nil {
-					return approval.View{}, loopStop{}, err
-				}
-				if loopRunFinished(v) {
-					return v, loopStop{}, nil
-				}
-				if !r.relaunch(v) {
-					return approval.View{}, r.failure(v, round.role), nil
-				}
-			case !r.relaunch(v):
-				return approval.View{}, r.failure(v, round.role), nil
-			}
-		}
-		child, stop, err := r.newRun(ctx, round)
-		if stop.stopped() || err != nil {
-			return approval.View{}, stop, err
-		}
-		round.fresh = false
-		if stop, err := r.launch(ctx, child, round); stop.stopped() || err != nil {
-			return approval.View{}, stop, err
-		}
-		v, err := r.waitRun(ctx, child.ID)
+	if current != "" {
+		v, _, err := r.e.journal.Get(current, r.h.now())
 		if err != nil {
 			return approval.View{}, loopStop{}, err
 		}
-		if loopRunFinished(v) {
-			return v, loopStop{}, nil
+		if v.Status == "executed" && v.RunnerState != approval.RunnerClosed {
+			if v, err = r.waitRun(ctx, current); err != nil {
+				return approval.View{}, loopStop{}, err
+			}
 		}
-		return approval.View{}, r.failure(v, round.role), nil
+		switch {
+		case loopRunFinished(v):
+			return v, loopStop{}, nil
+		case !r.relaunch(v):
+			return approval.View{}, r.failure(v, round.role), nil
+		}
 	}
+	child, stop, err := r.newRun(ctx, round)
+	if stop.stopped() || err != nil {
+		return approval.View{}, stop, err
+	}
+	if stop, err := r.launch(ctx, child, round); stop.stopped() || err != nil {
+		return approval.View{}, stop, err
+	}
+	v, err := r.waitRun(ctx, child.ID)
+	if err != nil {
+		return approval.View{}, loopStop{}, err
+	}
+	if loopRunFinished(v) {
+		return v, loopStop{}, nil
+	}
+	return approval.View{}, r.failure(v, round.role), nil
 }
 
 func loopRunFinished(v approval.View) bool {
