@@ -133,6 +133,38 @@ func TestReviewLoopStatusCarriesNoText(t *testing.T) {
 	}
 }
 
+// A verdict that named another head than the one the review was pinned to shows as mismatched,
+// with the head it named; the report itself is never shown.
+func TestReviewLoopStatusShowsAMismatchedVerdict(t *testing.T) {
+	opts := Options{Enabled: []approval.Action{approval.ReviewLoop}, CheckReviewLoop: func(context.Context, approval.Request) error { return nil }}
+	dir, s := fixture(t, opts, socketLimits, false)
+	id, child := runningSocketLoop(t, dir, s)
+	v, _, err := s.journal.Get(id, time.Now())
+	check(t, err)
+	grant := v.Frozen.Version
+	f, err := approval.Freeze(child, approval.Binding{Account: "linux:user:fixture", Destination: object{"checkout_id": "vol:1/inode:3", "branch": "feature/loop"}}, "")
+	check(t, err)
+	check(t, s.journal.ApproveLoopChild(f, grant, time.Now()))
+	_, err = s.journal.Start(child.ID, time.Now())
+	check(t, err)
+	_, err = s.journal.ClaimRunDispatch(child.ID, 42, time.Now())
+	check(t, err)
+	check(t, s.journal.SetResult(child.ID, approval.Result{ConfirmedBy: "reply"}, time.Now()))
+	named := strings.Repeat("c", 40)
+	check(t, s.journal.RecordLoopReview(id, grant, approval.LoopReview{Child: child.ID, Pin: strings.Repeat("b", 40), Verdict: "approve",
+		Head: named, Findings: "private findings"}, time.Now()))
+	reply := connect(t, dir).call(object{"op": "action-status", "id": id})
+	loop, _ := reply["loop"].(object)
+	if loop["verdict"] != "mismatched" || loop["verdict_head"] != named {
+		t.Fatalf("loop %v", loop)
+	}
+	b, err := approval.Canonical(reply)
+	check(t, err)
+	if strings.Contains(string(b), "private findings") {
+		t.Fatalf("status carries the findings: %s", b)
+	}
+}
+
 // A child follows its loop's ownership: the owner scope reads it, a supervised caller cannot,
 // and neither can list it for review.
 func TestReviewLoopChildrenStatusOwnership(t *testing.T) {

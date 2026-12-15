@@ -23,9 +23,10 @@ approved models and templates and the released limits texts shown at review, plu
 (opening the pull request with the approved text, resolving Bugbot threads and, with `include`, merging into the
 base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
 or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. The
-socket still refuses loops in this build. The loop engine, which tests drive directly, goes only as far as
-preparing a loop's worktrees and then waits: it launches no run and makes no GitHub write
-([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts)). Reviewing a loop starts
+socket still refuses loops in this build. The loop engine, which tests drive directly, prepares a loop's worktrees,
+launches its build, opens its pull request with `create`, and runs fresh reviews and fix rounds; it fakes the gates at
+a fixed pass and makes no merge ([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts),
+[rounds](#review-loop-rounds)). Reviewing a loop starts
 no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
 affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
 and stops all subsequent launches; a builder may already have pushed, and in `create` mode Beacon may already have
@@ -177,8 +178,9 @@ substitution stops the loop with `identity_changed` before any effect; a partial
 check; the command's own directory must be the one bound to it; the checkout must keep its own `.git` directory, and
 Git gets a ceiling at the command's directory, so it never discovers a repository above it; and a command other
 than a checkout must leave `HEAD` where it was. A loop refuses a checkout or worktree root reached through a symlink
-(`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. In this build the write account is the configured user the write token was verified as
-when it was saved; reading it with the write token itself comes with the slice that holds that token.
+(`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. The write account checked before
+each command is the configured user the write token was verified as when it was saved; the loop's pull request
+creation also reads the write token's own account with that token in its final reads, before the `POST`.
 
 Beacon fetches only when the pinned commit is not in the checkout's object store, and only from a URL it builds from
 the approved repository: `https://github.com/OWNER/REPO.git`, or `ssh://git@github.com/OWNER/REPO.git` when the
@@ -215,8 +217,33 @@ after every bound identity is checked again, resumes it without extending its de
 models; that check makes one bounded read and refuses during a GitHub outage instead of waiting. A loop's pull
 request creation is never settled by read-back, automatic or manual. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
 stops with `pr_not_created` instead, with no reapproval offer, read-back or retry; a loop past its deadline ends
-`expired`. **Cancel loop** ends a running loop, or one that needs reapproval, as `declined`: it stops the loop's
-active runs, declines an include merge that has not started, and reports a started merge rather than undoing it.
+`expired`. A run the restart interrupted is never continued: after the fresh assertion the loop relaunches its step as
+a new run at the same pinned head, counted toward `caps.runs`. **Cancel loop** ends a running loop, or one that needs
+reapproval, as `declined`: it stops the loop's active runs, declines an include merge that has not started, reports a
+started merge rather than undoing it, and erases the loop's write token.
+
+### Review loop rounds
+
+Each of a loop's runs is a fresh `agent.run` child approved only through the loop, in one of its two worktrees with
+that role's approved model, and never continues a session ([rounds](go-approvals.md#rounds)). Its prompt is the
+approved template expanded once from Beacon's own reads, with the frozen limits text appended; run and GitHub data sits
+between fence lines no data can close, after a fixed line saying it is data, not instructions. That fencing labels
+the data for the model; it is not a guarantee about what a model does with it. Every launch counts toward
+`caps.runs` at its permit.
+
+A review's verdict is read only from line 1 of its final message, in the fixed grammar, naming the head the review
+was pinned to and detached at; nothing else in a report changes a cap, model, template, destination or merge mode.
+Report text reaches a later builder prompt only as fenced reviewer data. Each builder round must leave a strict
+descendant of its pinned head by GitHub's comparison, and a head that moves between runs stops the loop.
+
+The loop's GitHub write token is unsealed by its passkey assertion and held only in a locked page while the loop
+runs, then erased when it ends, is cancelled or is restarted; it never reaches disk. Its only use in this build is the
+loop's own pull request creation, with the frozen title and body and never as a draft. The loop never adopts a pull
+request: only a successful response to its own `POST` carrying the node ID binds one, and any other outcome stops the
+loop with `pr_not_created`, with no read-back ([PR creation](../internal/actionexec/github_pr.go),
+[engine](../internal/actionexec/review_loop_rounds.go)). A provider refusal of a model is found at its first use and
+stops the loop; a builder may already have pushed, and with `create` the pull request may already exist, when the
+reviewer's refusal is found.
 
 ### A compromised Signal
 

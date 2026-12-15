@@ -985,6 +985,9 @@ func loopStatus(p approval.View) approval.Object {
 	if l.Outcome != "stopped" {
 		delete(out, "stop_reason") // declined and expired carry their outcome's own reason
 	}
+	if r := l.Review; r != nil && r.Mismatched() {
+		out["verdict"], out["verdict_head"] = "mismatched", r.Head // the review named another head than its pinned one
+	}
 	if l.Gates != nil {
 		out["gate_reasons"] = l.Gates.Wire()
 	}
