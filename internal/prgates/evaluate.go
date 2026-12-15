@@ -75,12 +75,16 @@ type Result struct {
 	// BaseTipMoved reports that the base branch's tip, and not its name, changed between the
 	// first and final reads or between thread pages.
 	BaseTipMoved bool `json:"-"`
+	// Changed is "pull_request" when a page named another repository or pull request (against
+	// the target's node IDs or the first page), and "base_ref" when one named another base ref.
+	// Either is definite, whatever else the read saw.
+	Changed string `json:"-"`
 }
 
 // BugbotRuns is what Bugbot's own runs showed on the head.
 type BugbotRuns struct {
 	NotRun  bool // the gate failed only because runs completed skipped or neutral, none pending
-	Pending bool // a run is still pending, or a withheld rollup node could be one
+	Pending bool // a run is still pending
 }
 
 // FailingCheck is one failing check run or commit status, with GitHub's URL for it.
@@ -168,8 +172,12 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Head = Gate{Fail, "invalid_target"}
 		return r.finish()
 	}
-	p, ok := pull(ctx, read, t, nil, true, observeClosed)
-	if !ok {
+	p, got := pull(ctx, read, t, nil, true, observeClosed)
+	switch got {
+	case pullChanged:
+		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
+		return r.finish()
+	case pullUnavailable:
 		r.Gates.Head = Gate{Fail, "pull_request_unavailable"}
 		return r.finish()
 	}
@@ -178,17 +186,22 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
 	}
-	if t.RepoNode != "" && p.RepoID != t.RepoNode || t.PullNode != "" && p.ID != t.PullNode {
-		r.Gates.Head = Gate{Fail, "pull_request_changed"}
-		return r.finish()
-	}
 	r.Gates.Head = Gate{Pass, "head_verified"}
 	if t.ExpectedBase != "" && t.ExpectedBase != p.BaseRef {
-		r.Gates.MergeState = Gate{Fail, "base_changed"}
+		r.Gates.MergeState, r.Changed = Gate{Fail, "base_changed"}, "base_ref"
 		return r.finish()
 	}
 	r.Gates.MergeState = p.mergeGate()
-	r.Gates.BugbotThreads, r.BaseTipMoved = threadsGate(ctx, read, t, p, observeClosed)
+	var change pageChange
+	r.Gates.BugbotThreads, change = threadsGate(ctx, read, t, p, observeClosed)
+	switch change {
+	case pagePullChanged:
+		r.Changed = "pull_request"
+	case pageBaseRefChanged:
+		r.Changed = "base_ref"
+	case pageTipMoved:
+		r.BaseTipMoved = true
+	}
 	if r.Gates.BugbotThreads.Reason == "head_moved" {
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
@@ -209,16 +222,18 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 	r.Gates.CI, r.Gates.BugbotCheck, r.Bugbot, r.Failing = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
-	fresh, ok := pull(ctx, read, t, nil, false, observeClosed)
+	fresh, got := pull(ctx, read, t, nil, false, observeClosed)
 	switch {
-	case !ok || ctx.Err() != nil:
+	case got == pullChanged:
+		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
+	case got != pullOK || ctx.Err() != nil:
 		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
 	case fresh.ID != p.ID || fresh.RepoID != p.RepoID:
-		r.Gates.Head = Gate{Fail, "pull_request_changed"}
+		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
 	case fresh.Head != p.Head:
 		r.Gates.Head = Gate{Fail, "head_moved"}
 	case fresh.BaseRef != p.BaseRef:
-		r.Gates.MergeState = Gate{Fail, "base_changed"}
+		r.Gates.MergeState, r.Changed = Gate{Fail, "base_changed"}, "base_ref"
 	case fresh.Base != p.Base:
 		r.Gates.MergeState, r.BaseTipMoved = Gate{Fail, "base_changed"}, true
 	default:

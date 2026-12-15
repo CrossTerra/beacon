@@ -169,3 +169,78 @@ func TestTargetNodeIDs(t *testing.T) {
 		}
 	}
 }
+
+// With a target's node IDs, a closed or merged reply for another pull request is never reported
+// to the closure observer, and every page's mismatch is definite: another repository or pull
+// request, or another base ref, on a later thread page or in the recheck, whatever an earlier
+// page's tip move showed.
+func TestBoundTargetMismatchIsTerminal(t *testing.T) {
+	target := Target{Repo: "acme/project", Number: 7, ExpectedHead: headA, ExpectedBase: "main", RepoNode: "REPO_test", PullNode: "PR_test"}
+	evaluate := func(pages []fields, recheck fields) (Result, []string) {
+		var observed []string
+		n := 0
+		r := EvaluateObserved(t.Context(), func(_ context.Context, method, path string, _ url.Values, body any) (int, http.Header, []byte, error) {
+			switch method + " " + path {
+			case "POST /graphql":
+				if body.(map[string]any)["query"] == pullQuery {
+					return reply(graph("Acme/Project", recheck))
+				}
+				n++
+				return reply(graph("Acme/Project", pages[n-1]))
+			case "GET /repos/acme/project/pulls/7/reviews":
+				return reply([]fields{})
+			case "GET /repos/acme/project/commits/" + headA + "/check-runs":
+				return reply(fields{"total_count": 0, "check_runs": []fields{}})
+			case "GET /repos/acme/project/commits/" + headA + "/status":
+				return reply(fields{"total_count": 0, "sha": headA, "statuses": []fields{}})
+			}
+			t.Fatalf("unexpected %s %s", method, path)
+			return 0, nil, nil, nil
+		}, target, nil, func(state string) { observed = append(observed, state) })
+		return r, observed
+	}
+	page := func(id, baseRef, baseOID, state string, more bool) fields {
+		p := newFixture().pull
+		p["id"], p["baseRefName"], p["baseRefOid"], p["state"] = id, baseRef, baseOID, state
+		cursor := any(nil)
+		if more {
+			cursor = "c1"
+		}
+		total := 1
+		if more {
+			total = 2
+		}
+		p["reviewThreads"] = threadList(total, more, cursor, thread("PRRT_"+id+baseOID[:1], true, false, "User", "someone"))
+		return p
+	}
+	ok := page("PR_test", "main", headB, "OPEN", false)
+	for _, tc := range []struct {
+		name     string
+		pages    []fields
+		recheck  fields
+		changed  string
+		tipMoved bool
+		observed int
+	}{
+		{"merged reply for another pull request", []fields{page("PR_other", "main", headB, "MERGED", false)}, ok, "pull_request", false, 0},
+		{"another pull request on a later page", []fields{page("PR_test", "main", headB, "OPEN", true), page("PR_other", "main", headB, "OPEN", false)}, ok, "pull_request", false, 0},
+		{"another base ref on a later page", []fields{page("PR_test", "main", headB, "OPEN", true), page("PR_test", "develop", headB, "OPEN", false)}, ok, "base_ref", false, 0},
+		{"a tip move, then a retarget in the recheck", []fields{page("PR_test", "main", headB, "OPEN", true), page("PR_test", "main", headA, "OPEN", false)},
+			page("PR_test", "develop", headA, "OPEN", false), "base_ref", true, 0},
+		{"a tip move only", []fields{page("PR_test", "main", headB, "OPEN", true), page("PR_test", "main", headA, "OPEN", false)}, ok, "", true, 0},
+		{"merged reply for the target", []fields{page("PR_test", "main", headB, "MERGED", false)}, ok, "", false, 1},
+	} {
+		r, observed := evaluate(tc.pages, tc.recheck)
+		if r.Changed != tc.changed || r.BaseTipMoved != tc.tipMoved || len(observed) != tc.observed {
+			t.Errorf("%s: changed %q, tip moved %v, observed %v, gates %+v", tc.name, r.Changed, r.BaseTipMoved, observed, r.Gates)
+		}
+	}
+	// A later thread-listing page for another pull request is definite too.
+	first := threadPull(headA, "main", headB, threadList(2, true, "c1", bugbotThreadNode("PRRT_1", "a.go", 1, true, "Bot", "cursor[bot]", "x")))
+	first["id"] = "PR_test"
+	second := threadPull(headA, "main", headB, threadList(2, false, nil, bugbotThreadNode("PRRT_2", "b.go", 1, true, "Bot", "cursor[bot]", "x")))
+	second["id"] = "PR_other"
+	if _, read := listThreads(t, []fields{first, second}, Target{Repo: "acme/project", Number: 7, ExpectedHead: headA, ExpectedBase: "main"}); read != ThreadsChanged {
+		t.Errorf("later thread page: %v", read)
+	}
+}

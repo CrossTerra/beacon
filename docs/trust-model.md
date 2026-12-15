@@ -250,11 +250,12 @@ A loop's [gates](go-approvals.md#gates) are the when-ready merge gates of
 and pull request node IDs and the base ref bound at freeze, so green gates for another target stop the loop. GitHub's replies can stop a loop, start a gate round the
 statement already allows (counted toward `caps.gate_rounds`), or appear in a child's prompt as fenced GitHub data
 (failing check names and URLs, Bugbot thread paths and first lines); they never approve a head or change a cap,
-model, template, destination or merge mode. Where only the write token could read Bugbot's result, the loop's Bugbot
-gate stays unreadable and the loop stops with `checks_stalled`; it does not unseal the write token to read it. A
-skipped or neutral Bugbot run stops the loop (`bugbot_not_run`), and a pending or unsuccessful run from either Bugbot
-app blocks it. This build resolves no Bugbot thread: a thread that meets every resolution condition stops the loop
-with `bugbot_resolution_unavailable`.
+model, template, destination or merge mode. A loop reads CI and Bugbot only from REST check runs and commit statuses,
+with no rollup, review or workflow-run fallback; where the read token cannot read check runs, those gates stay
+unreadable and the loop stops with `checks_stalled`; it does not unseal the write token to read them. A skipped or
+neutral Bugbot run stops the loop (`bugbot_not_run`), and a pending or unsuccessful run from either Bugbot app blocks
+it. This build resolves no Bugbot thread: a thread a review marks `FIXED` stops the loop with
+`bugbot_resolution_unavailable`.
 
 ### Review loop merges
 

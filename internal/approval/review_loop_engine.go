@@ -62,9 +62,7 @@ type LoopState struct {
 	Reviews                           int64       // readable verdicts that named their pinned head
 	Unreadable                        int64       // unreadable answers for UnreadablePin
 	UnreadablePin                     string
-	GateRounds                        int64    // gate-fix and update rounds started, counted toward caps.gate_rounds
-	GateThreads                       []string // the Bugbot threads the latest gate-fix round listed, until a later builder round
-	GateThreadsPin                    string   // the head that gate-fix round was pinned to
+	GateRounds                        int64 // gate-fix and update rounds started, counted toward caps.gate_rounds
 	Outcome, Reason, Error, Native    string
 	EndedAt                           time.Time
 }
@@ -74,7 +72,7 @@ func (l *LoopState) clone() *LoopState {
 		return nil
 	}
 	c := *l
-	c.Children, c.StepChildren, c.GateThreads = slices.Clone(l.Children), slices.Clone(l.StepChildren), slices.Clone(l.GateThreads)
+	c.Children, c.StepChildren = slices.Clone(l.Children), slices.Clone(l.StepChildren)
 	c.Review = l.Review.clone()
 	if l.Gates != nil {
 		g := *l.Gates
@@ -107,8 +105,6 @@ type loopFrame struct {
 	Waiting   string        `json:"waiting,omitempty"`
 	Review    *LoopReview   `json:"review,omitempty"`     // the parsed result of one review run
 	BuildFrom *string       `json:"build_from,omitempty"` // the remote head before the build ("" when absent)
-	// GateThreads are the Bugbot thread IDs the current gate-fix round's child was given.
-	GateThreads []string `json:"gate_threads,omitempty"`
 }
 
 func loopFrameKind(kind string) bool {
@@ -331,12 +327,6 @@ func (j *Journal) RecordLoopBuildFrom(id string, grant int64, head string, at ti
 	return j.loopLocal(id, grant, loopFrame{BuildFrom: &head}, at)
 }
 
-// RecordLoopGateThreads records the Bugbot threads a gate-fix round's child was given, once, after
-// the step that names the child: a thread can be resolvable only if that round listed it (DEC-109).
-func (j *Journal) RecordLoopGateThreads(id string, grant int64, threads []string, at time.Time) error {
-	return j.loopLocal(id, grant, loopFrame{GateThreads: slices.Clone(threads)}, at)
-}
-
 // HoldLoop records the waiting state the loop holds in.
 func (j *Journal) HoldLoop(id string, grant int64, waiting string, at time.Time) error {
 	return j.loopLocal(id, grant, loopFrame{Waiting: waiting}, at)
@@ -513,7 +503,7 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		return false
 	}
 	st, set := s.LoopState, 0
-	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.Review != nil, l.BuildFrom != nil, l.GateThreads != nil} {
+	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.Review != nil, l.BuildFrom != nil} {
 		if present {
 			set++
 		}
@@ -539,17 +529,6 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 	case l.BuildFrom != nil:
 		// Read once, before the first build launch.
 		return !st.BuildFromRead && (*l.BuildFrom == "" || fullSHA.matches(*l.BuildFrom))
-	case l.GateThreads != nil:
-		// Once, for the gate round child the current step names, before any later step.
-		if st.Phase != "gates" || len(st.StepChildren) != 1 || st.GateThreads != nil || len(l.GateThreads) == 0 || len(l.GateThreads) > 100 {
-			return false
-		}
-		for i, id := range l.GateThreads {
-			if !githubNodeID.matches(id) || slices.Contains(l.GateThreads[:i], id) {
-				return false
-			}
-		}
-		return true
 	case l.Review != nil:
 		// A review is parsed once, for the run child the loop's current step names, whose launch was
 		// confirmed, at the head that step pinned.
@@ -576,8 +555,6 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		st.Waiting = l.Waiting
 	case l.BuildFrom != nil:
 		st.BuildFrom, st.BuildFromRead = *l.BuildFrom, true
-	case l.GateThreads != nil:
-		st.GateThreads, st.GateThreadsPin = slices.Clone(l.GateThreads), st.Head
 	default:
 		st.Review = l.Review.clone()
 		switch {
@@ -596,7 +573,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 // foldLoopRecord applies a loop_step or loop_ended frame.
 func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 	if s == nil || s.Type != ReviewLoop || e.Loop == nil || e.Loop.Worktree != nil || e.Loop.Role != "" || e.Loop.Waiting != "" ||
-		e.Loop.Review != nil || e.Loop.BuildFrom != nil || e.Loop.GateThreads != nil || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
+		e.Loop.Review != nil || e.Loop.BuildFrom != nil || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
 		return false
 	}
 	st := s.LoopState
@@ -611,15 +588,8 @@ func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 		}
 		st.Phase, st.Round, st.Head, st.Verdict, st.VerdictHead = step.Phase, step.Round, step.Head, step.Verdict, step.VerdictHead
 		st.NeedsPerson, st.StepChildren, st.Gates = step.NeedsPerson, slices.Clone(step.Children), nil
-		if len(step.Children) != 0 {
-			// A new builder round ends what the last gate-fix round listed; a gate round counts
-			// toward caps.gate_rounds once, at the step that makes its child.
-			if step.Phase == "gates" {
-				st.GateRounds++
-			}
-			if step.Phase != "review" {
-				st.GateThreads, st.GateThreadsPin = nil, ""
-			}
+		if step.Phase == "gates" && len(step.Children) != 0 {
+			st.GateRounds++ // a gate round counts toward caps.gate_rounds once, at the step that makes its child
 		}
 		if step.Gates != nil {
 			g := *step.Gates

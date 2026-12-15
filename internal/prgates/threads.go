@@ -58,7 +58,7 @@ func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsR
 	owner, repo, _ := strings.Cut(t.Repo, "/")
 	var out []Thread
 	var cursor *string
-	var pullID string
+	var pullID, repoID string
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	count := pageCount{total: -1}
 	for i := 0; i < pageLimit && ctx.Err() == nil; i++ {
@@ -110,12 +110,13 @@ func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsR
 		r := response.Data.Repo
 		p := r.Pull
 		if !opaque(r.ID) || !opaque(p.ID) || !strings.EqualFold(r.Name, t.Repo) || p.Number != t.Number || !sha.MatchString(p.Head) ||
-			p.BaseRef == "" || pullID != "" && p.ID != pullID {
+			p.BaseRef == "" {
 			return nil, ThreadsUnavailable
 		}
-		pullID = p.ID
 		switch {
-		case t.RepoNode != "" && r.ID != t.RepoNode || t.PullNode != "" && p.ID != t.PullNode:
+		case t.RepoNode != "" && r.ID != t.RepoNode || t.PullNode != "" && p.ID != t.PullNode,
+			pullID != "" && (p.ID != pullID || r.ID != repoID):
+			// Another repository or pull request on any page is definite, never retried.
 			return nil, ThreadsChanged
 		case p.State != "OPEN":
 			return nil, ThreadsNotOpen
@@ -124,6 +125,7 @@ func BugbotThreads(ctx context.Context, read Read, t Target) ([]Thread, ThreadsR
 		case p.BaseRef != t.ExpectedBase:
 			return nil, ThreadsBaseChanged
 		}
+		pullID, repoID = p.ID, r.ID
 		page := p.Threads
 		if page == nil || page.Page.More == nil || page.Nodes == nil || !count.add(page.Total, len(page.Nodes)) ||
 			*page.Page.More != (count.read < count.total) {

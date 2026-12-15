@@ -33,6 +33,8 @@ type loopRound struct {
 	verdict string   // the step's verdict word; its head is the pinned head when set
 	fresh   bool     // a retry: never reuse the step's finished child
 	threads []string // the Bugbot thread IDs the child is given: a review answers them, a gate-fix round lists them
+	// before, when set, prepares the round just before a fresh child is made for it.
+	before func(*loopRound) (loopStop, error)
 }
 
 var loopRunReasons = map[string]string{
@@ -176,20 +178,28 @@ func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, 
 	round := loopRound{phase: "review", round: r.state.Round, head: head, role: "reviewer", path: "templates.review",
 		values: r.values(head, r.state.VerdictHead, r.state.Round), data: r.findings(), verdict: r.state.Verdict}
 	if r.state.Phase != "review" || r.state.Head != head {
-		// The first review of a head waits for Bugbot on it, then is given its open threads.
+		// The first review of a head waits for Bugbot on it.
 		if stop, err := r.bugbotWait(ctx, head); stop.stopped() || err != nil {
 			return loopNext{}, stop, err
 		}
-		if r.usesPlaceholder(round.path, "threads") {
-			threads, stop, err := r.reviewThreads(ctx, head)
-			if stop.stopped() || err != nil {
-				return loopNext{}, stop, err
-			}
-			if len(threads) != 0 {
-				round.data["threads"] = threadsData(threads)
-				round.threads = threadIDs(threads)
-			}
+	}
+	// Every fresh review child, a retry and one after a restart included, is given the head's open
+	// threads as they are now, and answers exactly those.
+	round.before = func(round *loopRound) (loopStop, error) {
+		delete(round.data, "threads")
+		round.threads = nil
+		if !r.usesPlaceholder(round.path, "threads") {
+			return loopStop{}, nil
 		}
+		threads, stop, err := r.reviewThreads(ctx, head)
+		if stop.stopped() || err != nil {
+			return stop, err
+		}
+		if len(threads) != 0 {
+			round.data["threads"] = threadsData(threads)
+			round.threads = threadIDs(threads)
+		}
+		return loopStop{}, nil
 	}
 	for {
 		child, stop, err := r.runRound(ctx, round)
@@ -354,6 +364,11 @@ func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View,
 		}
 		return approval.View{}, r.failure(v, round.role), nil
 	}
+	if round.before != nil {
+		if stop, err := round.before(&round); stop.stopped() || err != nil {
+			return approval.View{}, stop, err
+		}
+	}
 	child, stop, err := r.newRun(ctx, round)
 	if stop.stopped() || err != nil {
 		return approval.View{}, stop, err
@@ -442,11 +457,6 @@ func (r *loopRun) newRun(ctx context.Context, round loopRound) (approval.Proposa
 	}
 	if err := r.e.journal.RecordLoopStep(r.id, r.grant, step, r.h.now()); err != nil {
 		return approval.Proposal{}, loopStop{}, journalGone(err)
-	}
-	if round.phase == "gates" && len(round.threads) != 0 {
-		if err := r.e.journal.RecordLoopGateThreads(r.id, r.grant, round.threads, r.h.now()); err != nil {
-			return approval.Proposal{}, loopStop{}, journalGone(err)
-		}
 	}
 	return child, loopStop{}, r.reload()
 }
