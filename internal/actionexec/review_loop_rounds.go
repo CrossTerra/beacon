@@ -368,8 +368,9 @@ func loopRead[T any](r *loopRun, ctx context.Context, read func(context.Context)
 }
 
 // runRound returns the finished run of a round: the step's own child when the loop already
-// recorded this step (a resumed loop), or a fresh run. A run a restart interrupted, or one that
-// never launched, is relaunched as a new run counted toward caps.runs, never continued.
+// recorded this step (a resumed loop, whose children a restart left settled), or a fresh run.
+// Nothing is ever relaunched: a step child that did not finish stops the loop. A restart that
+// catches a child before it settles stops the loop at the restart itself (DEC-108).
 func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View, loopStop, error) {
 	current := ""
 	if !round.fresh && r.state.Phase == round.phase && r.state.Round == round.round && r.state.Head == round.head && len(r.state.StepChildren) == 1 {
@@ -385,12 +386,10 @@ func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View,
 				return approval.View{}, loopStop{}, err
 			}
 		}
-		switch {
-		case loopRunFinished(v):
+		if loopRunFinished(v) {
 			return v, loopStop{}, nil
-		case !r.relaunch(v):
-			return approval.View{}, r.failure(v, round.role), nil
 		}
+		return approval.View{}, r.failure(v, round.role), nil
 	}
 	child, stop, err := r.newRun(ctx, round)
 	if stop.stopped() || err != nil {
@@ -411,23 +410,6 @@ func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View,
 
 func loopRunFinished(v approval.View) bool {
 	return v.Status == "executed" && v.RunnerState == approval.RunnerClosed && v.RunOutcome.Kind == approval.RunnerFinished
-}
-
-// relaunch reports whether a run that did not finish is relaunched: one that never launched, or one
-// approved under an earlier grant (before a restart) that a restart stopped.
-func (r *loopRun) relaunch(v approval.View) bool {
-	switch v.Status {
-	case "pending", "approved", "expired":
-		return true
-	case "started":
-		return v.LoopGrant != r.grant
-	case "failed":
-		// Never launched: stopped before its permit, or proven not launched by restart recovery.
-		return v.Outcome != nil && (v.Outcome.Error == "stopped" || v.Outcome.Error == "not_launched") && v.LoopGrant != r.grant
-	case "executed":
-		return v.LoopGrant != r.grant && v.RunnerState == approval.RunnerClosed && slices.Contains([]string{"interrupted", approval.RunStoppedAtQuit, "supervisor_ended"}, v.RunOutcome.Error)
-	}
-	return false
 }
 
 // failure is the stop for a run that did not finish. A provider refusal of a model that has not yet
@@ -619,6 +601,9 @@ func (r *loopRun) waitRun(ctx context.Context, id string) (approval.View, error)
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			if !r.e.journal.LoopLive(r.id, r.grant, r.h.now()) {
+				_ = r.e.stopRun(id) // the deadline passed while the run worked
+			}
 			return approval.View{}, ctx.Err()
 		case <-changed:
 		case <-t.C:
@@ -649,13 +634,7 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 		return loopNext{}, loopStop{reason: "pr_not_created"}, nil
 	}
 	if r.state.Phase == "open_pr" && len(r.state.StepChildren) == 1 {
-		v, _, err := r.e.journal.Get(r.state.StepChildren[0], r.h.now())
-		if err != nil {
-			return loopNext{}, loopStop{}, err
-		}
-		if v.Status != "pending" && v.Status != "approved" && v.Status != "expired" {
-			return loopNext{}, loopStop{reason: "pr_not_created"}, nil // a started create is never retried
-		}
+		return loopNext{}, loopStop{reason: "pr_not_created"}, nil // a create is never retried
 	}
 	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
 		return loopNext{}, stop, err
@@ -702,7 +681,7 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 		_ = stopBeforeDispatch(r.e.journal, child.ID, r.h.now())
 		return loopNext{}, stop, err
 	}
-	write := r.e.writeToken(r.id)
+	write := r.e.writeToken(r.id, r.grant, r.h.now())
 	_, err = r.h.github.pr.runLoop(ctx, r.e.journal, v, write)
 	write.Clear()
 	r.e.dropToken(r.id) // the loop's only write is this attempt, whatever its outcome
@@ -736,8 +715,13 @@ func (e *loopEngine) holdToken(id string, write keychain.Secret) {
 	}
 }
 
-// writeToken is a copy of the loop's write token for one write; the caller clears it.
-func (e *loopEngine) writeToken(id string) keychain.Secret {
+// writeToken is a copy of the loop's write token for one write while the loop's grant is live;
+// the caller clears it.
+func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.Secret {
+	if !e.journal.LoopLive(id, grant, at) {
+		e.dropToken(id)
+		return keychain.Secret{}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.tokens[id].DispatchCopy()

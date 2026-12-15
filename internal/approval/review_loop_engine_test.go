@@ -162,26 +162,16 @@ func TestReviewLoopRestartNeedsReapproval(t *testing.T) {
 	j := open(t, dir, t0)
 	j.SetSignalRecordActions([]Action{ReviewLoop})
 	loop, grant := runningLoop(t, j, nil)
-	must(t, j.RecordLoopStep(loop.ID, grant, LoopStep{Phase: "build", Round: 0, Head: loopHead}, t0))
-	run := startedLoopRun(t, j, loop, grant)
-	approvedRun, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
-	must(t, err)
-	f, err := Freeze(approvedRun, loopRunBinding, "")
-	must(t, err)
-	must(t, j.ApproveLoopChild(f, grant, t0))
+	// A run that finished before the restart has settled: the loop can resume after it.
+	finished := launchedLoopRun(t, j, loop, grant, "build", loopHead)
+	must(t, j.RecordRunner(finished.ID, RunnerEvent{Kind: RunnerFinished, Text: "Pushed."}, t0))
 	before := loopView(t, j, loop.ID, t0)
 
 	j = reopen(t, j, dir, t0.Add(time.Minute))
 	v := loopView(t, j, loop.ID, t0.Add(time.Minute))
 	if v.Status != "needs_reapproval" || !v.Approvable() || v.LoopState.Head != loopHead || v.LoopState.Phase != "build" ||
-		!v.ExpiresAt.Equal(before.ExpiresAt) || v.Frozen.Hash != before.Frozen.Hash {
+		!v.ExpiresAt.Equal(before.ExpiresAt) || v.Frozen.Hash != before.Frozen.Hash || v.LoopState.Runs != 1 {
 		t.Fatalf("after restart: %s %+v", v.Status, v.LoopState)
-	}
-	if c := loopView(t, j, run.ID, t0); c.Status != "outcome_unknown" {
-		t.Fatalf("a started child is %s after the restart", c.Status)
-	}
-	if c := loopView(t, j, approvedRun.ID, t0); c.Status != "expired" {
-		t.Fatalf("an approved child is %s after the restart", c.Status)
 	}
 	if _, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0.Add(time.Minute)); !errors.Is(err, ErrTransition) {
 		t.Fatalf("a loop that needs reapproval made a child: %v", err)
@@ -210,6 +200,52 @@ func TestReviewLoopRestartNeedsReapproval(t *testing.T) {
 		t.Fatal("the old grant was restored")
 	}
 	must(t, j.ClaimLoopGit(loop.ID, v.Frozen.Version, t0.Add(time.Minute)))
+
+	// A restart that catches a child the loop made before it settled (made, approved, started,
+	// launched or unconfirmed) stops the loop for the person: nothing is continued or relaunched.
+	for name, child := range map[string]func(*Journal, Proposal, int64) string{
+		"made": func(j *Journal, loop Proposal, grant int64) string {
+			p, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
+			must(t, err)
+			return p.ID
+		},
+		"approved": func(j *Journal, loop Proposal, grant int64) string {
+			p, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), t0)
+			must(t, err)
+			f, err := Freeze(p, loopRunBinding, "")
+			must(t, err)
+			must(t, j.ApproveLoopChild(f, grant, t0))
+			return p.ID
+		},
+		"started before its permit": func(j *Journal, loop Proposal, grant int64) string {
+			return startedLoopRun(t, j, loop, grant).ID
+		},
+		"launched": func(j *Journal, loop Proposal, grant int64) string {
+			return launchedLoopRun(t, j, loop, grant, "build", loopHead).ID
+		},
+		"launch unconfirmed": func(j *Journal, loop Proposal, grant int64) string {
+			run := startedLoopRun(t, j, loop, grant)
+			_, err := j.ClaimRunDispatch(run.ID, 42, t0)
+			must(t, err)
+			must(t, j.Unknown(run.ID, "launch_unconfirmed", t0))
+			return run.ID
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			loop, grant := runningLoop(t, j, nil)
+			id := child(j, loop, grant)
+			j = reopen(t, j, dir, t0.Add(time.Minute))
+			v := loopView(t, j, loop.ID, t0.Add(time.Minute))
+			if v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted || v.Approvable() {
+				t.Fatalf("after restart: %s %+v", v.Status, v.LoopState)
+			}
+			if _, err := j.ClaimRunDispatch(id, 42, t0.Add(time.Minute)); !errors.Is(err, ErrTransition) {
+				t.Fatal("a run from before the restart claimed its permit")
+			}
+		})
+	}
 
 	t.Run("unresolved PR create", func(t *testing.T) {
 		dir := scratch(t)
@@ -287,6 +323,47 @@ func TestReviewLoopRestartNeedsReapproval(t *testing.T) {
 		if r, err := OpenJournal(before, t0, ""); err == nil {
 			r.Close()
 			t.Fatal("replay accepted a PR binding without the child's result")
+		}
+	})
+	t.Run("a 201 after the loop ended is recorded as a fact", func(t *testing.T) {
+		for _, end := range []string{"cancelled", "expired"} {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			loop, grant := runningLoop(t, j, func(r *Request) {
+				delete(r.Params, "pr")
+				r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
+				r.Params["merge"] = Object{"mode": "off"}
+			})
+			pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
+			must(t, err)
+			f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
+				Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
+			must(t, err)
+			must(t, j.ApproveLoopChild(f, grant, t0))
+			_, err = j.Start(pr.ID, t0)
+			must(t, err)
+			must(t, j.ClaimLoopPRCreate(pr.ID, t0))
+			at := t0.Add(time.Minute)
+			if end == "cancelled" {
+				_, err = j.CancelLoop(loop.ID, at)
+				must(t, err)
+			} else {
+				at = t0.Add(13 * time.Hour)
+				loopView(t, j, loop.ID, at) // the sweep ends it at its deadline
+			}
+			receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
+			must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, at))
+			j = reopen(t, j, dir, at)
+			v := loopView(t, j, loop.ID, at)
+			if v.Status != LoopEnded || v.LoopState.PRNode != "PR_kwDOFixture42" || v.LoopState.PR != 42 || v.Approvable() {
+				t.Fatalf("%s: %s %+v", end, v.Status, v.LoopState)
+			}
+			if c := loopView(t, j, pr.ID, at); c.Status != "executed" || c.Outcome.Native != receipt.Native {
+				t.Fatalf("%s: the create child is %s", end, c.Status)
+			}
+			if _, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), at); !errors.Is(err, ErrTransition) {
+				t.Fatalf("%s: the ended loop made a child: %v", end, err)
+			}
 		}
 	})
 	t.Run("deadline passed while stopped", func(t *testing.T) {
@@ -390,7 +467,11 @@ func TestReviewLoopChildNeedsLiveParent(t *testing.T) {
 	if err := j.ApproveLoopChild(f, grant+1, t0); !errors.Is(err, ErrTransition) {
 		t.Fatalf("a child was approved under another grant: %v", err)
 	}
-	run := startedLoopRun(t, j, loop, grant)
+	// A restart would stop a loop with that unsettled child; continue with a loop whose only child
+	// is a waiting include merge, which a restart leaves needing reapproval with its loop.
+	_, err = j.CancelLoop(loop.ID, t0)
+	must(t, err)
+	loop, grant = runningLoop(t, j, nil)
 	merge, mergeGrant := waitingLoopMerge(t, j, loop, grant)
 
 	j = reopen(t, j, dir, t0)
@@ -410,9 +491,6 @@ func TestReviewLoopChildNeedsLiveParent(t *testing.T) {
 	must(t, err)
 	if err := j.ApproveAll([]Frozen{mf}, loopCredential, nil, t0); !errors.Is(err, ErrTransition) {
 		t.Fatalf("a loop merge was reapproved individually: %v", err)
-	}
-	if _, err := j.ClaimRunDispatch(run.ID, 42, t0); !errors.Is(err, ErrTransition) {
-		t.Fatal("a run from before the restart claimed its permit")
 	}
 
 	// Under the new grant a fresh merge waits and may claim; Cancel loop ends that.

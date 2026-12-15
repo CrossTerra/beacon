@@ -1106,18 +1106,20 @@ fills nothing.
   reply stops the loop with `pr_not_created` and binds nothing, and the result is never read back. The claim is
   durable on the loop before the `POST`. Only a 201 that matches the pinned draft, comes from the write token's
   account and carries the pull request's node ID binds it, in one journal frame with the child's result, so a crash
-  never leaves one without the other. This is the loop's only GitHub write in this build, and the only reason it
+  never leaves one without the other. A 201 that arrives after **Cancel loop** or the deadline ended the loop is still
+  recorded on the child and the ended loop, which stays ended. This is the loop's only GitHub write in this build, and the only reason it
   unseals the write token: only a loop with `create` does, at its assertion, after reading the token's own account
   with the token and requiring the bound write account (`identity_changed` otherwise; at reapproval the loop stops).
   The token is held in a locked page only until the create attempt and erased right after it, whatever its outcome,
-  or earlier when the loop ends, stops, is cancelled, reaches its deadline, pauses or the service stops. The
-  passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
+  or earlier when the loop ends, stops, is cancelled, reaches its deadline, pauses or the service stops; everything
+  the engine does in flight, the create included, ends at the deadline. The passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
   otherwise). Each review is a fresh run in the reviewer worktree detached at the head
   ([worktrees and Git](#worktrees-and-git)); every identity check from the detach to the launch, including the one
   before each Git command, also requires the pull request's head to still be that head. Beacon parses its final assistant message in memory before the report
-  is capped at 32,000 characters (the cap keeps the tail), as written, with no leading blank lines trimmed: line 1
-  must be exactly `APPROVE`, `APPROVE WITH NITS` or
+  is capped at 32,000 characters (the cap keeps the tail), as written, with no leading blank lines trimmed. If any
+  line of the run's output was skipped or could not be read whole, the final message may be the lost one, so the
+  answer is unreadable rather than an earlier message's. Line 1 must be exactly `APPROVE`, `APPROVE WITH NITS` or
   `REQUEST CHANGES`, a space and the full 40-character SHA. A line `THREAD <id> (FIXED|OPEN|DISPUTED)` counts only for
   a thread ID Beacon supplied, two different states for one ID make the answer unreadable, and a supplied thread with
   no line is `OPEN`; this build supplies none. Only the parsed result (the verdict, the head it named, thread states
@@ -1199,11 +1201,11 @@ counters, head, worktrees and deadline. Children approved through it lapse, and 
 again. Reviewing it checks every bound identity again (a substitution stops the loop with `identity_changed`) and
 offers the persisted statement unchanged. That check makes one bounded GitHub read, and waits for the vault credential only within that bound: if GitHub is unavailable the
 review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
-caps or models, is refused. One fresh assertion resumes the loop where it stopped. A run the restart interrupted is
-never continued: the loop relaunches its step as a new run at the same pinned head, counted toward `caps.runs`. A
-run the restart caught between its start and its launch permit, which recovery proves never launched, is relaunched
-the same way; only launches with a permit count. A
-loop past its deadline at the
+caps or models, is refused. One fresh assertion resumes the loop where it stopped. That is only for a loop with no
+child in flight: a restart that catches a child the loop made before it settled (made, approved, started, launched
+or unconfirmed) stops the loop for you, with no reapproval offer. A run is never continued or relaunched; the loop
+stops with `run_failed` and the code `interrupted`, or with `pr_not_created` for its pull request creation, and you
+can start a new loop. A loop past its deadline at the
 restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying
 the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry.
 

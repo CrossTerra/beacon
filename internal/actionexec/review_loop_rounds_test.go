@@ -178,55 +178,46 @@ func TestReviewLoopNeverContinues(t *testing.T) {
 	}
 }
 
-// A run a restart interrupted is relaunched as a new run at the same pinned head after the fresh
-// assertion, counted toward caps.runs.
-func TestReviewLoopInterruptedRunRelaunched(t *testing.T) {
-	f := newLoopFixture(t)
-	dir := filepath.Join(t.TempDir(), "state")
-	j, err := approval.OpenJournal(dir, f.clock(), "")
-	checkWorktreeFixture(t, err)
-	f.engine(j)
-	loop, _ := f.approve(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
-	launched := make(chan string, 1)
-	f.h.loop.launch = func(_ context.Context, v approval.View) error {
-		if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
-			return err
+// A restart that catches a loop's run in flight, launched or only started before its permit,
+// stops the loop with run_failed and the code interrupted: the run is never continued or
+// relaunched, and the loop offers no reapproval.
+func TestReviewLoopInterruptedRunStops(t *testing.T) {
+	for _, permit := range []bool{true, false} {
+		f := newLoopFixture(t)
+		dir := filepath.Join(t.TempDir(), "state")
+		j, err := approval.OpenJournal(dir, f.clock(), "")
+		checkWorktreeFixture(t, err)
+		f.engine(j)
+		loop, _ := f.approve(j, nil)
+		launched := make(chan string, 1)
+		f.h.loop.launch = func(_ context.Context, v approval.View) error {
+			if permit {
+				if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
+					return err
+				}
+				checkWorktreeFixture(t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
+			}
+			launched <- v.ID // the service stops here
+			return nil
 		}
-		checkWorktreeFixture(t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
-		launched <- v.ID // the build is working when the service stops
-		return nil
-	}
-	done := make(chan error, 1)
-	go func() { done <- f.h.Advance(t.Context(), loop.ID) }()
-	first := <-launched
-	before := f.view(j, loop.ID).LoopState
-	checkWorktreeFixture(t, j.Close())
-	<-done
-	j, err = approval.OpenJournal(dir, f.clock(), "")
-	checkWorktreeFixture(t, err)
-	t.Cleanup(func() { j.Close() })
-	checkWorktreeFixture(t, j.RecoverRuns(f.clock(), nil))
-	f.engine(j)
-	v := f.view(j, loop.ID)
-	if v.Status != "needs_reapproval" || v.LoopState.Runs != 1 || f.view(j, first).RunOutcome.Error != "interrupted" {
-		t.Fatalf("after restart: %s %+v", v.Status, v.LoopState)
-	}
-	resolved, err := f.h.Resolve(t.Context(), v.Proposal)
-	checkWorktreeFixture(t, err)
-	next, err := resolved.FreezeLoop(v.Proposal, "", "")
-	checkWorktreeFixture(t, err)
-	checkWorktreeFixture(t, j.ApproveAll([]approval.Frozen{next}, []byte("fixture-assertion"), nil, f.clock()))
-	f.advance(loop.ID)
-	v = f.view(j, loop.ID)
-	runs := f.runChildren(j, v)
-	if v.LoopState.Outcome != "approved" || v.LoopState.Runs != 3 || len(runs) != 3 || runs[0].ID != first {
-		t.Fatalf("resumed: %+v (%d runs)", v.LoopState, len(runs))
-	}
-	if runs[1].Params["prompt"] != runs[0].Params["prompt"] || runs[1].ID == first || runs[1].RunOutcome.Kind != approval.RunnerFinished {
-		t.Fatal("the build was not relaunched fresh at the same pinned head")
-	}
-	if before.Phase != "build" || before.Head == "" {
-		t.Fatalf("before restart: %+v", before)
+		done := make(chan error, 1)
+		go func() { done <- f.h.Advance(t.Context(), loop.ID) }()
+		first := <-launched
+		checkWorktreeFixture(t, j.Close())
+		<-done
+		j, err = approval.OpenJournal(dir, f.clock(), "")
+		checkWorktreeFixture(t, err)
+		checkWorktreeFixture(t, j.RecoverRuns(f.clock(), nil))
+		f.engine(j)
+		v := f.view(j, loop.ID)
+		if v.Status != approval.LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != approval.LoopInterrupted || v.Approvable() {
+			t.Fatalf("permit %v: after restart %s %+v", permit, v.Status, v.LoopState)
+		}
+		f.advance(loop.ID)
+		if v := f.view(j, loop.ID); len(f.runChildren(j, v)) != 1 || v.LoopState.Children[0] != first || len(f.launched) != 0 {
+			t.Fatalf("permit %v: something ran after the restart: %+v", permit, v.LoopState)
+		}
+		checkWorktreeFixture(t, j.Close())
 	}
 }
 
@@ -1114,42 +1105,96 @@ func TestReviewLoopRawMessageAndRefusalAtExitZero(t *testing.T) {
 	}
 }
 
-// A restart between a run's start and its launch permit leaves a proven non-launch: the fresh
-// grant relaunches it, and only the new permit counts.
-func TestReviewLoopNonLaunchRelaunched(t *testing.T) {
+// The verdict fails closed: when any event line was skipped (over the line bound) or could not be
+// read whole, the final message may be the one lost, so the loop gets no message to parse and the
+// answer is unreadable, never an earlier message's verdict.
+func TestReviewLoopVerdictFailsClosedOnSkippedOutput(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	approve := `{"type":"text","part":{"id":"p1","messageID":"m1","text":"APPROVE ` + head + `"}}` + "\n"
+	if r := parseRunReport(strings.NewReader(approve)); !strings.HasPrefix(r.message, "APPROVE") {
+		t.Fatalf("a whole stream: %q", r.message)
+	}
+	long := `{"type":"text","part":{"id":"p2","messageID":"m2","text":"` + strings.Repeat("x", maxReportLine) + `"}}` + "\n"
+	for name, stream := range map[string]string{
+		"a final event over the line bound": approve + long,
+		"a truncated final event":           approve + `{"type":"text","part":{"id":"p2","messageID":"m2","text":"REQUEST CH`,
+	} {
+		r := parseRunReport(strings.NewReader(stream))
+		if r.message != "" || !approval.ParseReviewLoopReport(r.message, head, nil).Unreadable {
+			t.Errorf("%s: the loop got %q", name, r.message[:min(len(r.message), 60)])
+		}
+		if !strings.HasPrefix(r.text, "APPROVE") {
+			t.Errorf("%s: the displayed report changed: %q", name, r.text[:min(len(r.text), 60)])
+		}
+	}
+}
+
+// No path keeps the write token past the advance that holds it: not a failed first journal read,
+// and not work in flight at the grant's deadline, which ends with the deadline.
+func TestReviewLoopWriteTokenEndsWithTheAdvance(t *testing.T) {
+	t.Run("the first journal read fails", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		loop, _ := f.approve(j, createMode)
+		if !f.holdsToken(loop.ID) {
+			t.Fatal("no token to erase")
+		}
+		checkWorktreeFixture(t, j.Close())
+		_ = f.h.Advance(t.Context(), loop.ID)
+		if f.holdsToken(loop.ID) {
+			t.Fatal("a failed journal read kept the token")
+		}
+	})
+	t.Run("in flight at the deadline", func(t *testing.T) {
+		f := newLoopFixture(t)
+		j := f.enable()
+		deadline := f.clock().Add(2 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+		loop, _ := f.approve(j, func(o approval.Object) { createMode(o); o["deadline"] = deadline })
+		var stopped []string
+		f.h.loop.stopRun = func(id string) error { stopped = append(stopped, id); return nil }
+		var ended error
+		f.h.loop.launch = func(ctx context.Context, v approval.View) error {
+			if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
+				return err
+			}
+			checkWorktreeFixture(t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
+			<-ctx.Done() // the build works until the grant's deadline
+			ended = ctx.Err()
+			f.mu.Lock()
+			f.now = f.now.Add(3 * time.Second)
+			f.mu.Unlock()
+			return nil
+		}
+		f.advance(loop.ID)
+		if !errors.Is(ended, context.DeadlineExceeded) || f.holdsToken(loop.ID) || len(stopped) != 1 {
+			t.Fatalf("ended %v, token held %v, stopped %v", ended, f.holdsToken(loop.ID), stopped)
+		}
+		if v := f.view(j, loop.ID); v.LoopState.Outcome != "expired" {
+			t.Fatalf("loop %+v", v.LoopState)
+		}
+	})
+}
+
+// A 201 to the claimed POST that arrives after Cancel loop won is recorded as a fact on the child
+// and the ended loop; the loop stays ended and nothing further runs.
+func TestReviewLoopCreatedAfterCancelIsRecorded(t *testing.T) {
 	f := newLoopFixture(t)
-	dir := filepath.Join(t.TempDir(), "state")
-	j, err := approval.OpenJournal(dir, f.clock(), "")
-	checkWorktreeFixture(t, err)
-	f.engine(j)
-	loop, _ := f.approve(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
-	started := make(chan string, 1)
-	f.h.loop.launch = func(_ context.Context, v approval.View) error {
-		started <- v.ID // the service stops before the permit
-		return nil
+	j := f.enable()
+	var id string
+	f.post = func(r *http.Request) (*http.Response, error) {
+		checkWorktreeFixture(t, f.h.Cancel(id))
+		return f.createPR(r)
 	}
-	done := make(chan error, 1)
-	go func() { done <- f.h.Advance(t.Context(), loop.ID) }()
-	first := <-started
-	checkWorktreeFixture(t, j.Close())
-	<-done
-	j, err = approval.OpenJournal(dir, f.clock(), "")
-	checkWorktreeFixture(t, err)
-	t.Cleanup(func() { j.Close() })
-	checkWorktreeFixture(t, j.RecoverRuns(f.clock(), nil))
-	f.engine(j)
-	v := f.view(j, loop.ID)
-	if c := f.view(j, first); v.Status != "needs_reapproval" || v.LoopState.Runs != 0 || c.Status != "failed" || c.Outcome.Error != "not_launched" {
-		t.Fatalf("after restart: %s %+v, child %s %+v", v.Status, v.LoopState, c.Status, c.Outcome)
+	loop, _ := f.approve(j, createMode)
+	id = loop.ID
+	f.advance(id)
+	v := f.view(j, id)
+	if v.LoopState.Outcome != "declined" || v.LoopState.PR != 7 || v.LoopState.PRNode != "PR_kwDOCreated07" || len(f.launched) != 1 {
+		t.Fatalf("loop %+v, %d launches", v.LoopState, len(f.launched))
 	}
-	resolved, err := f.h.Resolve(t.Context(), v.Proposal)
-	checkWorktreeFixture(t, err)
-	next, err := resolved.FreezeLoop(v.Proposal, "", "")
-	checkWorktreeFixture(t, err)
-	checkWorktreeFixture(t, j.ApproveAll([]approval.Frozen{next}, []byte("fixture-assertion"), nil, f.clock()))
-	f.advance(loop.ID)
-	v = f.view(j, loop.ID)
-	if v.LoopState.Outcome != "approved" || v.LoopState.Runs != 2 || len(f.runChildren(j, v)) != 3 {
-		t.Fatalf("resumed: %+v", v.LoopState)
+	for _, child := range v.LoopState.Children {
+		if c := f.view(j, child); c.Type == approval.PRCreate && (c.Status != "executed" || c.Outcome.Native != "github:pr:acme/created#7") {
+			t.Fatalf("the create child is %s %+v", c.Status, c.Outcome)
+		}
 	}
 }

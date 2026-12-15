@@ -411,18 +411,49 @@ func (j *Journal) loopChildCheck(parent *proposalState, p Proposal) error {
 	return nil
 }
 
+// LoopInterrupted is Beacon's code, with run_failed, for a loop a restart caught with a run of its
+// own that had not settled: the run is never continued or relaunched (DEC-108).
+const LoopInterrupted = "interrupted"
+
 // lapseLoop applies DEC-108 at a restart: an unresolved PR create stops the loop with
-// pr_not_created and no reapproval offer, a passed deadline ends it, and otherwise it needs a
-// fresh assertion. No authority survives.
+// pr_not_created and no reapproval offer, a passed deadline ends it, a child that had not settled
+// stops it (a run with run_failed and the code interrupted, a PR creation with pr_not_created), and
+// otherwise it needs a fresh assertion. No authority survives.
 func (j *Journal) lapseLoop(s *proposalState, at time.Time) error {
 	l := s.LoopState
+	stopped := func(reason, code string) error {
+		return j.endLoop(s, LoopEnd{Outcome: "stopped", Reason: reason, Error: code, Head: l.Head}, at)
+	}
 	switch {
 	case l.PRCreateClaimed && l.PRNode == "":
-		return j.endLoop(s, LoopEnd{Outcome: "stopped", Reason: "pr_not_created", Head: l.Head}, at)
+		return stopped("pr_not_created", "")
 	case !at.Before(s.ExpiresAt):
 		return j.endLoop(s, LoopEnd{Outcome: "expired", Reason: "deadline", Head: l.Head}, at)
 	}
+	for _, id := range l.Children {
+		c := j.states[id]
+		if c == nil || loopChildSettled(c) {
+			continue
+		}
+		if c.Type == PRCreate {
+			return stopped("pr_not_created", "")
+		}
+		return stopped("run_failed", LoopInterrupted)
+	}
 	return j.transition(s.ID, "needs_reapproval", LoopRestart, at)
+}
+
+// loopChildSettled reports whether a child has a final outcome a resumed loop can act on: a run
+// whose finish or failure was recorded, or that never started and cannot start now, and a
+// finished PR creation. A child made, approved, started, launched or unconfirmed has not settled.
+func loopChildSettled(c *proposalState) bool {
+	switch c.Status {
+	case "pending", "approved", "started", "outcome_unknown":
+		return false
+	case "executed":
+		return c.Type != Run || c.RunOutcome.Kind.terminal()
+	}
+	return true
 }
 
 // AddLoopChild records a proposal the loop makes for its own step while its grant is live. The
@@ -497,7 +528,9 @@ func (j *Journal) ClaimLoopPRCreate(id string, at time.Time) error {
 }
 
 // RecordLoopPRCreated binds the PR the loop's own create opened, from its successful response, in
-// one frame with the create child's result, so neither is ever recorded without the other.
+// one frame with the create child's result, so neither is ever recorded without the other. It is
+// recorded for a claimed POST even after the loop ended while the POST was in flight; that never
+// reopens the loop.
 func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, result Result, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -524,7 +557,16 @@ func (j *Journal) loopPRBindingAllowed(s *proposalState, e frame) bool {
 		r.Native != "github:pr:"+strings.ToLower(text(s.Params, "repo"))+"#"+strconv.FormatInt(l.PR, 10) {
 		return false
 	}
-	return j.loopLocalAllowed(j.states[s.Loop], l, time.UnixMilli(e.At))
+	parent := j.states[s.Loop]
+	if parent != nil && parent.Type == ReviewLoop && parent.Status == LoopEnded && parent.LoopState != nil {
+		// Cancel loop or the deadline won the lock while the claimed POST was in flight: its 201
+		// is still recorded as a fact, on the child and the ended loop, and nothing more runs.
+		st := parent.LoopState
+		return l.Step == nil && l.End == nil && l.Worktree == nil && l.Role == "" && l.Waiting == "" && !l.PRClaimed && l.Grant == 0 &&
+			l.Review == nil && l.BuildFrom == nil && st.PRCreateClaimed && st.PRNode == "" && l.Child == st.PRChild && s.dispatched &&
+			l.PR > 0 && l.PR <= 1<<31-1 && githubNodeID.matches(l.PRNode)
+	}
+	return j.loopLocalAllowed(parent, l, time.UnixMilli(e.At))
 }
 
 // foldLoopPRBinding applies the binding a create child's result carries to its loop.

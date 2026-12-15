@@ -183,17 +183,21 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if e == nil {
 		return approval.ErrTransition
 	}
+	// The write token never outlives an advance, whatever ends it, the first journal read included:
+	// it ends at the create attempt, or here when the loop ends, stops, is cancelled, reaches its
+	// deadline, pauses or the service shuts down.
+	defer e.dropToken(id)
 	v, _, err := e.journal.Get(id, h.now())
 	if err != nil {
 		return err
 	}
 	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
-		e.dropToken(id)
 		return nil
 	}
-	// The write token never outlives an advance: it ends at the create attempt, or here when the
-	// loop ends, stops, is cancelled, reaches its deadline, pauses or the service shuts down.
-	defer e.dropToken(id)
+	// Everything the advance does in flight, the PR creation with the write token included, ends at
+	// the grant's deadline as well as at cancellation.
+	ctx, cancel := context.WithTimeout(ctx, v.ExpiresAt.Sub(h.now()))
+	defer cancel()
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
 	if err != nil || target.checkout.Worktrees == "" {
 		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "worktree_failed"})
@@ -204,7 +208,7 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 		stop, err = r.rounds(ctx)
 	}
 	switch {
-	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled):
+	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return nil
 	case err != nil:
 		return err

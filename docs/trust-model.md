@@ -218,8 +218,9 @@ after every bound identity is checked again, resumes it without extending its de
 models; that check makes one bounded read and refuses during a GitHub outage instead of waiting. A loop's pull
 request creation is never settled by read-back, automatic or manual. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
 stops with `pr_not_created` instead, with no reapproval offer, read-back or retry; a loop past its deadline ends
-`expired`. A run the restart interrupted is never continued: after the fresh assertion the loop relaunches its step as
-a new run at the same pinned head, counted toward `caps.runs`. **Cancel loop** ends a running loop, or one that needs
+`expired`. A run the restart interrupted is never continued or relaunched: a loop the restart catches with a child
+that had not settled stops (`run_failed` with `interrupted`, or `pr_not_created`) and offers no reapproval.
+**Cancel loop** ends a running loop, or one that needs
 reapproval, as `declined`: it stops the loop's active runs, declines an include merge that has not started, reports a
 started merge rather than undoing it, and erases any write token the loop still holds.
 

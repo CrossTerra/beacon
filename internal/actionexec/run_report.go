@@ -2,6 +2,7 @@ package actionexec
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,8 @@ type runReport struct {
 	text, problem, sessionID string
 	spendUSD                 float64
 	// message is the final assistant message before it is capped, for a loop's own parse in
-	// memory (DEC-102); refused is an OpenCode error naming a provider or model refusal.
+	// memory (DEC-102), or "" when any event line was skipped or unreadable; refused is an
+	// OpenCode error naming a provider or model refusal.
 	message string
 	refused bool
 }
@@ -79,10 +81,11 @@ func parseRunReport(src io.Reader) runReport {
 	r := bufio.NewReaderSize(src, 64<<10)
 	var line []byte
 	var skipping bool
+	complete := true // every event line was read whole and parsed
 	for {
 		b, err := r.ReadSlice('\n')
 		if len(line)+len(b) > maxReportLine {
-			skipping = true
+			skipping, complete = true, false
 		}
 		if !skipping {
 			line = append(line, b...)
@@ -103,7 +106,9 @@ func parseRunReport(src io.Reader) runReport {
 					Data          struct{ Message string }
 				}
 			}
-			if json.Unmarshal(line, &event) == nil {
+			if json.Unmarshal(line, &event) != nil && len(bytes.TrimSpace(line)) != 0 {
+				complete = false
+			} else if len(bytes.TrimSpace(line)) != 0 {
 				if event.Type != "" && len(event.SessionID) != 0 && !invalidSession {
 					var id string
 					if json.Unmarshal(event.SessionID, &id) != nil || !approval.ValidRunSessionID(id) || report.sessionID != "" && report.sessionID != id {
@@ -172,6 +177,11 @@ func parseRunReport(src io.Reader) runReport {
 		// only the displayed report is trimmed and capped.
 		report.message = text.String()
 		report.text = capReport(strings.TrimSpace(report.message))
+	}
+	if !complete {
+		// A skipped or unreadable event could have been the final message: the loop gets no
+		// message to parse, so its verdict is unreadable, never an earlier message's.
+		report.message = ""
 	}
 	report.problem = capReport(report.problem)
 	if invalidSpend {
