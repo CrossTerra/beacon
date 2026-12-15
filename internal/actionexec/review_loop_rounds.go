@@ -11,10 +11,10 @@ import (
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
-// The review loop's rounds (phase 17): the build, the loop's own pull request, fresh reviews of
-// each head, fix rounds, and the gates, which this build fakes at a fixed pass. Every run is a
-// fresh agent.run child with no session continuation, approved only through the loop; every
-// transition is a step committed before its effect.
+// The review loop's rounds (phase 17): the build, fresh reviews of each head, fix rounds, and
+// the gate rounds of review_loop_gates.go. Every run is a fresh agent.run child with no session
+// continuation, approved only through the loop; every transition is a step committed before its
+// effect.
 
 // loopNext is the phase the engine enters next, at a pinned head, with the verdict that led there.
 type loopNext struct {
@@ -30,14 +30,18 @@ type loopRound struct {
 	path    string // builder.prompt or templates.<name>
 	values  map[string]string
 	data    map[string]approval.LoopPromptData
-	verdict string // the step's verdict word; its head is the pinned head when set
-	fresh   bool   // a retry: never reuse the step's finished child
+	verdict string   // the step's verdict word; its head is the pinned head when set
+	fresh   bool     // a retry: never reuse the step's finished child
+	threads []string // the Bugbot thread IDs the child is given: a review answers them, a gate-fix round lists them
+	// before, when set, prepares the round just before a fresh child is made for it.
+	before func(*loopRound) (loopStop, error)
 }
 
 var loopRunReasons = map[string]string{
 	"build":  "Review loop build.",
 	"review": "Review loop review.",
 	"fix":    "Review loop fix round.",
+	"gates":  "Review loop gate round.",
 }
 
 // rounds advances a prepared loop until it ends, holds or pauses, from the phase its journal
@@ -65,7 +69,10 @@ func (r *loopRun) rounds(ctx context.Context) (loopStop, error) {
 		case "fix":
 			next, stop, err = r.fix(ctx, next.head, next.verdict)
 		case "gates":
-			return r.gates(ctx, next.head, next.verdict)
+			next, stop, err = r.gates(ctx, next.head, next.verdict)
+			if next.phase == "" && !stop.stopped() && err == nil {
+				return loopStop{}, nil // ended approved, or holds
+			}
 		default:
 			return loopStop{}, nil // a phase a later build adds: hold
 		}
@@ -170,6 +177,30 @@ func (r *loopRun) builderTip() (string, loopStop) {
 func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, error) {
 	round := loopRound{phase: "review", round: r.state.Round, head: head, role: "reviewer", path: "templates.review",
 		values: r.values(head, r.state.VerdictHead, r.state.Round), data: r.findings(), verdict: r.state.Verdict}
+	if r.state.Phase != "review" || r.state.Head != head {
+		// The first review of a head waits for Bugbot on it.
+		if stop, err := r.bugbotWait(ctx, head); stop.stopped() || err != nil {
+			return loopNext{}, stop, err
+		}
+	}
+	// Every fresh review child, a retry and one after a restart included, is given the head's open
+	// threads as they are now, and answers exactly those.
+	round.before = func(round *loopRound) (loopStop, error) {
+		delete(round.data, "threads")
+		round.threads = nil
+		if !r.usesPlaceholder(round.path, "threads") {
+			return loopStop{}, nil
+		}
+		threads, stop, err := r.reviewThreads(ctx, head)
+		if stop.stopped() || err != nil {
+			return stop, err
+		}
+		if len(threads) != 0 {
+			round.data["threads"] = threadsData(threads)
+			round.threads = threadIDs(threads)
+		}
+		return loopStop{}, nil
+	}
 	for {
 		child, stop, err := r.runRound(ctx, round)
 		if stop.stopped() || err != nil {
@@ -196,6 +227,14 @@ func (r *loopRun) review(ctx context.Context, head string) (loopNext, loopStop, 
 			continue
 		case review.Mismatched():
 			return loopNext{}, loopStop{reason: "verdict_head_mismatch"}, nil
+		}
+		// This build resolves no Bugbot thread: a supplied thread the review marked FIXED stops
+		// the loop as soon as the review is read, before a fix round or the gates, whether or not
+		// the thread is still open when they would run.
+		for _, state := range review.Threads {
+			if state == "FIXED" {
+				return loopNext{}, loopStop{reason: "bugbot_resolution_unavailable"}, nil
+			}
 		}
 		spent := r.state.Round >= r.cap("review_rounds")
 		switch review.Verdict {
@@ -233,40 +272,6 @@ func (r *loopRun) fix(ctx context.Context, head, verdict string) (loopNext, loop
 		return loopNext{}, stop, err
 	}
 	return loopNext{phase: "review", head: next}, loopStop{}, nil
-}
-
-// gates checks every identity and the head again before accepting the gates' verdict, which this
-// build fakes at a fixed pass, and again before ending approved. With include the loop then holds:
-// this build makes no merge.
-func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopStop, error) {
-	if verdict == "" {
-		verdict = r.state.Verdict
-	}
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		return stop, err
-	}
-	if r.e.gates != nil {
-		if stop, err := r.e.gates(ctx, head); stop.stopped() || err != nil {
-			return stop, err
-		}
-	}
-	if r.state.Phase != "gates" || r.state.Head != head {
-		step := approval.LoopStep{Phase: "gates", Round: r.state.Round, Head: head, Verdict: verdict, VerdictHead: head}
-		if err := r.e.journal.RecordLoopStep(r.id, r.grant, step, r.h.now()); err != nil {
-			return loopStop{}, journalGone(err)
-		}
-	}
-	if merge, _ := r.f.Params["merge"].(approval.Object); merge["mode"] == "include" {
-		return loopStop{}, journalGone(r.e.journal.HoldLoop(r.id, r.grant, approval.LoopWaitingMerge, r.h.now()))
-	}
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		return stop, err
-	}
-	err := r.e.journal.EndLoop(r.id, r.grant, approval.LoopEnd{Outcome: "approved", Head: head}, r.h.now())
-	if err != nil {
-		return loopStop{}, journalGone(err)
-	}
-	return loopStop{}, nil
 }
 
 // currentHead checks every identity and reads the pull request's head with them.
@@ -367,6 +372,11 @@ func (r *loopRun) runRound(ctx context.Context, round loopRound) (approval.View,
 		}
 		return approval.View{}, r.failure(v, round.role), nil
 	}
+	if round.before != nil {
+		if stop, err := round.before(&round); stop.stopped() || err != nil {
+			return approval.View{}, stop, err
+		}
+	}
 	child, stop, err := r.newRun(ctx, round)
 	if stop.stopped() || err != nil {
 		return approval.View{}, stop, err
@@ -431,9 +441,13 @@ func (r *loopRun) newRun(ctx context.Context, round loopRound) (approval.Proposa
 			return approval.Proposal{}, stop, err
 		}
 	}
-	prompt, err := approval.ReviewLoopPrompt(r.f.Params, round.path, *r.f.Limits, round.values, round.data)
+	prompt, cut, err := approval.ReviewLoopPromptCut(r.f.Params, round.path, *r.f.Limits, round.values, round.data)
 	if err != nil {
 		return approval.Proposal{}, loopStop{reason: "run_failed", code: "prompt_unavailable"}, nil
+	}
+	if len(round.threads) != 0 && slices.Contains(cut, "threads") {
+		// A child is never given some of the threads, nor answers or lists one it was not shown.
+		return approval.Proposal{}, loopThreadsOverLimit, nil
 	}
 	name, _ := approval.ReviewLoopWorktree(r.f.Params, round.role)
 	child, err := r.e.journal.AddLoopChild(r.id, r.grant, approval.Request{Type: approval.Run, Reason: loopRunReasons[round.phase],
@@ -544,7 +558,7 @@ func (r *loopRun) finisher(child string, round loopRound) runFinish {
 				SpendUSD: event.SpendUSD, SessionID: event.SessionID}
 		}
 		if round.role == "reviewer" && event.Kind == approval.RunnerFinished {
-			review := approval.ParseReviewLoopReport(message, round.head, nil)
+			review := approval.ParseReviewLoopReport(message, round.head, round.threads)
 			review.Child = child
 			_ = r.e.journal.RecordLoopReview(r.id, r.grant, review, r.h.now())
 		}

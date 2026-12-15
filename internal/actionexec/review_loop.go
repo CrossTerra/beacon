@@ -272,6 +272,9 @@ func (h *ReviewLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (a
 	if _, create := p.Params["create"]; create {
 		return approval.Resolved{}, approval.ReviewLoopCreateRefusal()
 	}
+	if approval.ReviewLoopMergeIncluded(p.Params) {
+		return approval.Resolved{}, approval.ReviewLoopIncludeRefusal()
+	}
 	if p.Status == "needs_reapproval" {
 		return h.resolveReapproval(ctx, p)
 	}
@@ -411,13 +414,14 @@ type reviewLoopGitHub struct {
 	h      *mergeHandler
 	reads  *budget // intake
 	engine *budget // identity, head and comparison reads of running loops
+	gates  *budget // gate, thread and check reads of running loops, sized like a when-ready merge's polls
 }
 
 func (p *Providers) reviewLoopGitHub() *reviewLoopGitHub {
 	if p == nil || p.github == nil || p.githubSetupOnly {
 		return nil
 	}
-	return &reviewLoopGitHub{h: p.github, reads: p.loopIntake, engine: p.loopEngine}
+	return &reviewLoopGitHub{h: p.github, reads: p.loopIntake, engine: p.loopEngine, gates: p.loopGates}
 }
 
 func (g *reviewLoopGitHub) bound(f *approval.Frozen) bool {

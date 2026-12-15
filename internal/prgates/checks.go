@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
@@ -17,6 +19,7 @@ type checkRun struct {
 	Head       string `json:"head_sha"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	URL        string `json:"html_url"`
 	App        struct {
 		ID   int64  `json:"id"`
 		Slug string `json:"slug"`
@@ -121,9 +124,15 @@ func (c *pageCount) add(total *int, n int) bool {
 	return true
 }
 
-func readStatuses(ctx context.Context, read Read, path, head string) (map[string]State, bool) {
+// commitStatus is the latest status of one context.
+type commitStatus struct {
+	state           State
+	conclusion, url string
+}
+
+func readStatuses(ctx context.Context, read Read, path, head string) (map[string]commitStatus, bool) {
 	// The combined endpoint returns only the latest status for each context and echoes the SHA.
-	latest := map[string]State{}
+	latest := map[string]commitStatus{}
 	count := pageCount{total: -1}
 	ok := restPages(ctx, read, path, false, func(_ int, b []byte) (bool, bool) {
 		var p struct {
@@ -132,34 +141,37 @@ func readStatuses(ctx context.Context, read Read, path, head string) (map[string
 			Statuses []struct {
 				Name  string `json:"context"`
 				State string `json:"state"`
+				URL   string `json:"target_url"`
 			} `json:"statuses"`
 		}
 		if !decode(http.StatusOK, b, &p) || p.Head != head || p.Statuses == nil || !count.add(p.Total, len(p.Statuses)) {
 			return false, false
 		}
 		for _, s := range p.Statuses {
-			if s.Name == "" || latest[s.Name] != "" {
+			if _, seen := latest[s.Name]; s.Name == "" || seen {
 				return false, false
 			}
+			status := commitStatus{conclusion: s.State, url: s.URL}
 			switch s.State {
 			case "success":
-				latest[s.Name] = Pass
+				status.state = Pass
 			case "pending":
-				latest[s.Name] = Pending
+				status.state = Pending
 			case "error", "failure":
-				latest[s.Name] = Fail
+				status.state = Fail
 			default:
 				return false, false
 			}
+			latest[s.Name] = status
 		}
 		return count.read < count.total, true
 	})
 	return latest, ok
 }
 
-func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback, review Gate) (ci, bugbot Gate) {
+func checksGate(ctx context.Context, read Read, path, head string, fallback CheckFallback, review Gate) (ci, bugbot Gate, runs BugbotRuns, failing []FailingCheck) {
 	var alternate bool
-	runs, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
+	latest, ok := readRuns(ctx, func(ctx context.Context, method, path string, q url.Values, body any) (int, http.Header, []byte, error) {
 		status, headers, b, err := read(ctx, method, path, q, body)
 		alternate = fallback != nil && q.Get("page") == "1" && ctx.Err() == nil && errors.Is(err, ErrCheckRunsUnreadable)
 		return status, headers, b, err
@@ -170,43 +182,86 @@ func checksGate(ctx context.Context, read Read, path, head string, fallback Chec
 	} else {
 		if !ok {
 			g := Gate{Fail, "check_runs_unavailable"}
-			return g, g
+			return g, g, BugbotRuns{}, nil
 		}
-		bugbot = bugbotCheckGate(maps.Values(runs))
+		bugbot = bugbotCheckGate(maps.Values(latest))
+		runs = observeBugbot(maps.Values(latest), bugbot)
 	}
 	statuses, ok := readStatuses(ctx, read, path+"/status", head)
 	if !ok {
-		return Gate{Fail, "commit_statuses_unavailable"}, bugbot
+		return Gate{Fail, "commit_statuses_unavailable"}, bugbot, runs, nil
 	}
 	checks += len(statuses)
-	if ci.State == Fail {
-		return ci, bugbot
-	}
 	pending := ci.State == Pending
-	for _, run := range runs {
+	for _, run := range latest {
 		if run.bugbot() {
 			continue // Bugbot has its own gate and cannot establish CI coverage.
 		}
 		checks++
 		state := run.state()
 		if state == Fail {
-			return Gate{Fail, "check_run_failed"}, bugbot
+			failing = append(failing, FailingCheck{run.Name, run.Conclusion, run.URL})
 		}
 		pending = pending || state == Pending
 	}
-	for _, state := range statuses {
-		if state == Fail {
-			return Gate{Fail, "commit_status_failed"}, bugbot
+	for name, s := range statuses {
+		if s.state == Fail {
+			failing = append(failing, FailingCheck{name, s.conclusion, s.url})
 		}
-		pending = pending || state == Pending
+		pending = pending || s.state == Pending
+	}
+	slices.SortFunc(failing, func(a, b FailingCheck) int {
+		return strings.Compare(a.Name+"\x00"+a.Conclusion, b.Name+"\x00"+b.Conclusion)
+	})
+	if ci.State == Fail {
+		return ci, bugbot, runs, failing
+	}
+	for _, run := range latest {
+		if !run.bugbot() && run.state() == Fail {
+			return Gate{Fail, "check_run_failed"}, bugbot, runs, failing
+		}
+	}
+	for _, s := range statuses {
+		if s.state == Fail {
+			return Gate{Fail, "commit_status_failed"}, bugbot, runs, failing
+		}
 	}
 	if pending {
-		return Gate{Pending, "checks_pending"}, bugbot
+		return Gate{Pending, "checks_pending"}, bugbot, runs, failing
 	}
 	if checks == 0 {
-		return Gate{Pending, "no_checks"}, bugbot
+		return Gate{Pending, "no_checks"}, bugbot, runs, failing
 	}
-	return Gate{Pass, "checks_passed_or_skipped"}, bugbot
+	return Gate{Pass, "checks_passed_or_skipped"}, bugbot, runs, failing
+}
+
+// observeBugbot reports what Bugbot's runs showed beside their gate.
+func observeBugbot(runs iter.Seq[checkRun], gate Gate) BugbotRuns {
+	pending := false
+	for run := range runs {
+		pending = pending || run.bugbot() && run.state() == Pending
+	}
+	return BugbotRuns{NotRun: gate.Reason == "bugbot_check_not_successful" && bugbotNotRun(runs), Pending: pending}
+}
+
+// bugbotNotRun reports Bugbot runs that completed skipped or neutral, beside any that
+// succeeded, with none pending or otherwise unsuccessful: Bugbot did not run on the head.
+func bugbotNotRun(runs iter.Seq[checkRun]) bool {
+	seen := false
+	for run := range runs {
+		if !run.bugbot() {
+			continue
+		}
+		switch {
+		case run.state() == Pending:
+			return false
+		case run.Conclusion == "skipped", run.Conclusion == "neutral":
+			seen = true
+		case run.Conclusion != "success":
+			return false
+		}
+	}
+	return seen
 }
 
 func bugbotCheckGate(runs iter.Seq[checkRun]) Gate {

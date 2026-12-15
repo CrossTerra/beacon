@@ -37,6 +37,9 @@ type Target struct {
 	Number       int64
 	ExpectedHead string // optional for a status read; approval callers must supply their pin
 	ExpectedBase string // optional; the branch name, not its current commit
+	// Optional GraphQL node IDs the repository and pull request must have, as a review loop
+	// bound them at freeze. Empty checks nothing, as before.
+	RepoNode, PullNode string
 }
 
 var sha = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -63,7 +66,29 @@ type Result struct {
 	HeadSHA string `json:"head_sha,omitempty"`
 	Verdict string `json:"verdict"`
 	Gates   Gates  `json:"gates"`
+	// The fields below are what the same reads showed beside the gates. The gates themselves
+	// are unchanged; only review loops read these, and they are never serialized.
+	Bugbot BugbotRuns `json:"-"`
+	// Failing lists the CI check runs (other than Bugbot's) and commit statuses that made the
+	// CI gate fail, as the gate classified them.
+	Failing []FailingCheck `json:"-"`
+	// BaseTipMoved reports that the base branch's tip, and not its name, changed between the
+	// first and final reads or between thread pages.
+	BaseTipMoved bool `json:"-"`
+	// Changed is "pull_request" when a page named another repository or pull request (against
+	// the target's node IDs or the first page), and "base_ref" when one named another base ref.
+	// Either is definite, whatever else the read saw.
+	Changed string `json:"-"`
 }
+
+// BugbotRuns is what Bugbot's own runs showed on the head.
+type BugbotRuns struct {
+	NotRun  bool // the gate failed only because runs completed skipped or neutral, none pending
+	Pending bool // a run is still pending
+}
+
+// FailingCheck is one failing check run or commit status, with GitHub's URL for it.
+type FailingCheck struct{ Name, Conclusion, URL string }
 
 type Gates struct {
 	Head          Gate `json:"head"`
@@ -112,7 +137,7 @@ func (r Result) ForMergeWait(threadGrace bool) Result {
 // WithBugbotCheck replaces the Bugbot check gate with evidence read separately
 // and recomputes the verdict.
 func (r Result) WithBugbotCheck(g Gate) Result {
-	r.Gates.BugbotCheck = g
+	r.Gates.BugbotCheck, r.Bugbot = g, BugbotRuns{}
 	return r.finish()
 }
 
@@ -147,8 +172,12 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Head = Gate{Fail, "invalid_target"}
 		return r.finish()
 	}
-	p, ok := pull(ctx, read, t, nil, true, observeClosed)
-	if !ok {
+	p, got := pull(ctx, read, t, nil, true, observeClosed)
+	switch got {
+	case pullChanged:
+		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
+		return r.finish()
+	case pullUnavailable:
 		r.Gates.Head = Gate{Fail, "pull_request_unavailable"}
 		return r.finish()
 	}
@@ -159,11 +188,20 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 	}
 	r.Gates.Head = Gate{Pass, "head_verified"}
 	if t.ExpectedBase != "" && t.ExpectedBase != p.BaseRef {
-		r.Gates.MergeState = Gate{Fail, "base_changed"}
+		r.Gates.MergeState, r.Changed = Gate{Fail, "base_changed"}, "base_ref"
 		return r.finish()
 	}
 	r.Gates.MergeState = p.mergeGate()
-	r.Gates.BugbotThreads = threadsGate(ctx, read, t, p, observeClosed)
+	var change pageChange
+	r.Gates.BugbotThreads, change = threadsGate(ctx, read, t, p, observeClosed)
+	switch change {
+	case pagePullChanged:
+		r.Changed = "pull_request"
+	case pageBaseRefChanged:
+		r.Changed = "base_ref"
+	case pageTipMoved:
+		r.BaseTipMoved = true
+	}
 	if r.Gates.BugbotThreads.Reason == "head_moved" {
 		r.Gates.Head = Gate{Fail, "head_moved"}
 		return r.finish()
@@ -181,19 +219,21 @@ func EvaluateObserved(ctx context.Context, read Read, t Target, fallback CheckFa
 		r.Gates.Reviews = Gate{Fail, "changes_requested"}
 	}
 	commitPath := repoPath + "/commits/" + p.Head
-	r.Gates.CI, r.Gates.BugbotCheck = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
+	r.Gates.CI, r.Gates.BugbotCheck, r.Bugbot, r.Failing = checksGate(ctx, read, commitPath, p.Head, fallback, bugbotReview)
 
 	// Recheck the binding and GitHub's current merge and review verdicts after the other reads.
-	fresh, ok := pull(ctx, read, t, nil, false, observeClosed)
+	fresh, got := pull(ctx, read, boundTo(t, p), nil, false, observeClosed)
 	switch {
-	case !ok || ctx.Err() != nil:
+	case got == pullChanged:
+		r.Gates.Head, r.Changed = Gate{Fail, "pull_request_changed"}, "pull_request"
+	case got != pullOK || ctx.Err() != nil:
 		r.Gates.Head = Gate{Fail, "pull_request_recheck_unavailable"}
-	case fresh.ID != p.ID || fresh.RepoID != p.RepoID:
-		r.Gates.Head = Gate{Fail, "pull_request_changed"}
+	case fresh.BaseRef != p.BaseRef:
+		r.Gates.MergeState, r.Changed = Gate{Fail, "base_changed"}, "base_ref"
 	case fresh.Head != p.Head:
 		r.Gates.Head = Gate{Fail, "head_moved"}
-	case fresh.Base != p.Base || fresh.BaseRef != p.BaseRef:
-		r.Gates.MergeState = Gate{Fail, "base_changed"}
+	case fresh.Base != p.Base:
+		r.Gates.MergeState, r.BaseTipMoved = Gate{Fail, "base_changed"}, true
 	default:
 		r.Gates.MergeState = fresh.mergeGate()
 		if fresh.Decision == `"CHANGES_REQUESTED"` {

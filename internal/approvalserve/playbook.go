@@ -87,6 +87,17 @@ func (p *playbookPoller) policyContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+// releasedRoutine reads one routine of the current release through the pinned-routine read,
+// with the approval-app key, for a review loop's freeze. Nothing is cached.
+func (p *playbookPoller) releasedRoutine(ctx context.Context, name string) (string, error) {
+	var text string
+	err := p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
+		text, err = client.ReleasedRoutine(p.policyContext(ctx), name)
+		return err
+	})
+	return text, err
+}
+
 // releaseFYIs is a read of the same memory-only owner inbox as draft review.
 // Browser and socket requests do not reopen the vault or schedule a queue poll.
 func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI, error) {

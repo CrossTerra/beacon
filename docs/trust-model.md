@@ -17,17 +17,17 @@ An approved `agent.run` uses the configured checkout, executable and model. A ru
 but can use the person's files, OpenCode's own sign-in and its network destinations. `beacon egress` lists only
 Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout; the run is not a sandbox.
 
-A [review loop](go-approvals.md#review-loops) approval will delegate more than one run. It covers one frozen
+A [review loop](go-approvals.md#review-loops) approval delegates more than one run. It covers one frozen
 statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and its two worktrees, with the two
 approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
-(resolving Bugbot threads and, with `include`, merging into the base) until its deadline. It runs only on an
-existing pull request: a loop never opens one, and a statement with `create` is refused with `pr_required`.
-It needs one individual passkey assertion and never joins a batch, an approve-all sheet
-or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. The
-socket still refuses loops in this build. The loop engine, which tests drive directly, prepares a loop's worktrees,
-launches its build, and runs fresh reviews and fix rounds; it fakes the gates at a fixed pass and makes no GitHub
-write ([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts),
-[rounds](#review-loop-rounds)). Reviewing a loop starts
+until its deadline. It runs only on an existing pull request: a loop never opens one, and a statement with
+`create` is refused with `pr_required`. It needs one individual passkey assertion and never joins a batch, an
+approve-all sheet or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay
+individual. The service runs loops when it has agent runs, supervision, GitHub actions and the paired playbook.
+A loop prepares its worktrees, launches its build, runs fresh reviews, fix rounds and gate rounds, and reads its
+gates with the GitHub read token; it makes no GitHub write
+([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts),
+[rounds](#review-loop-rounds), [merge coverage](#review-loop-merges)). Reviewing a loop starts
 no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
 affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
 and stops all subsequent launches; a builder may already have pushed before a reviewer-only refusal is found.
@@ -243,6 +243,30 @@ through an ordinary `github.pr.create`; it never opens, adopts or binds another.
 write token and the loop never holds one, so no token custody spans its runs
 ([engine](../internal/actionexec/review_loop_rounds.go)). A provider refusal of a model is found at its first use and
 stops the loop; a builder may already have pushed when the reviewer's refusal is found.
+
+A loop's [gates](go-approvals.md#gates) are the when-ready merge gates of
+[`internal/prgates`](../internal/prgates/evaluate.go) at its pinned head, read with the read token
+([gates](../internal/actionexec/review_loop_gates.go)); every gate read and thread page must name the repository
+and pull request node IDs and the base ref bound at freeze, so green gates for another target stop the loop. GitHub's replies can stop a loop, start a gate round the
+statement already allows (counted toward `caps.gate_rounds`), or appear in a child's prompt as fenced GitHub data
+(failing check names and URLs, Bugbot thread paths and first lines); they never approve a head or change a cap,
+model, template, destination or merge mode. A loop reads CI and Bugbot only from REST check runs and commit statuses,
+with no rollup, review or workflow-run fallback; where the read token cannot read check runs, those gates stay
+unreadable and the loop stops with `checks_stalled`; it does not unseal the write token to read them. A skipped or
+neutral Bugbot run stops the loop (`bugbot_not_run`), and a pending or unsuccessful run from either Bugbot app blocks
+it. This build resolves no Bugbot thread: a thread a review marks `FIXED` stops the loop with
+`bugbot_resolution_unavailable` as soon as that review is read.
+
+### Review loop merges
+
+A loop approval covers no merge in this build. Intake and freeze accept only merge mode `off` and refuse `include`
+with `merge_include_unavailable`, because a loop that merges would have to hold the GitHub write token until the
+merge, which needs its own decision. An `off` loop ends `approved` at a head an independent review approved and
+whose gates all passed, CI included. The assistant then proposes an ordinary when-ready `github.merge` pinned to that
+head: it is not a loop child, it needs its own approval (individual, or an approve-all window as for any merge), and
+its gates, Bugbot evidence, custody, one-shot claim and single `PUT` are exactly those of any
+[when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready), with no loop coverage or waiver
+([test](../internal/actionexec/review_loop_gates_test.go)).
 
 ### A compromised Signal
 

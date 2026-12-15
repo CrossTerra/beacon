@@ -745,15 +745,18 @@ Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model
 [agent runs](go-approvals.md#agent-runs-and-checkouts) for refusal codes. Without the owner opt-in,
 `propose` returns `continue_disabled`. Enable only after Signal accepts the field.
 
-`beacon act types` does not list `agent.review_loop`: the socket does not accept loops in this build, and `propose`
-answers it with `unavailable` (`forbidden` from a supervised run) before recording anything. Its statement, intake
-checks, review and engine are described in [review loops](go-approvals.md#review-loops). For a loop's proposal ID,
-`beacon act get` and `wait`, like `beacon_action_status`, add the [`loop` object](go-approvals.md#following-a-loop):
-`phase`, `round`, `head`, the last `verdict` and `verdict_head` (`verdict` is `mismatched` when a review named
-another head than its pinned one), `gate_reasons`, `waiting` (`merge_unavailable` while an `include` loop waits at
-an approved head, since this build makes no merge), the `outcome` and `stop_reason` once it ended, and `children`
-(`type`, `proposal_id`, `status`, `runner_id`). A loop's own `status` is `running` while its grant is live,
-`needs_reapproval` after a restart and `ended` once it ended.
+`beacon act types` lists `agent.review_loop` with its parameter schema when the service runs loops: agent runs, the
+GitHub action provider and a paired Signal playbook. Otherwise it does not list it, and `propose` answers a loop with
+`unavailable`. A supervised run's loop proposal is `forbidden`. Intake refuses merge mode `include` with
+`merge_include_unavailable`: use `{"mode":"off"}`, then merge the approved head with an ordinary when-ready
+`github.merge`. Its statement, intake checks, review, engine and gates are described in
+[review loops](go-approvals.md#review-loops), with the steps to [start one](go-approvals.md#start-a-loop). For a
+loop's proposal ID, `beacon act get` and `wait`, like `beacon_action_status`, add the
+[`loop` object](go-approvals.md#following-a-loop): `phase`, `round`, `head`, the last `verdict` and `verdict_head`
+(`verdict` is `mismatched` when a review named another head than its pinned one), `gate_reasons` (the latest gate
+reasons at the gates), `waiting`, the `outcome` and `stop_reason` once it ended, and `children` (`type`,
+`proposal_id`, `status`, `runner_id`). A loop's own `status` is `running` while its grant is live,
+`needs_reapproval` after a restart and `ended` once it ended; `wait --until ended` returns when it ends.
 
 In a `propose` request, set the optional top-level boolean `"approval_required": true` when relaying a request
 that the proposing program has not judged itself. The request needs individual passkey approval: it cannot join

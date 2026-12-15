@@ -62,6 +62,7 @@ type LoopState struct {
 	Reviews                           int64       // readable verdicts that named their pinned head
 	Unreadable                        int64       // unreadable answers for UnreadablePin
 	UnreadablePin                     string
+	GateRounds                        int64 // gate-fix and update rounds started, counted toward caps.gate_rounds
 	Outcome, Reason, Error, Native    string
 	EndedAt                           time.Time
 }
@@ -587,6 +588,9 @@ func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 		}
 		st.Phase, st.Round, st.Head, st.Verdict, st.VerdictHead = step.Phase, step.Round, step.Head, step.Verdict, step.VerdictHead
 		st.NeedsPerson, st.StepChildren, st.Gates = step.NeedsPerson, slices.Clone(step.Children), nil
+		if step.Phase == "gates" && len(step.Children) != 0 {
+			st.GateRounds++ // a gate round counts toward caps.gate_rounds once, at the step that makes its child
+		}
 		if step.Gates != nil {
 			g := *step.Gates
 			st.Gates = &g

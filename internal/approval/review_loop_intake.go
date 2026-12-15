@@ -25,6 +25,9 @@ const (
 	// ReviewLoopPRRequired refuses a statement with create: this build runs a loop only on an
 	// existing pull request, which the assistant opens first with github.pr.create.
 	ReviewLoopPRRequired = "pr_required"
+	// ReviewLoopMergeIncludeUnavailable refuses merge mode include: in this build a loop ends
+	// approved at a green head and the assistant then proposes an ordinary when-ready merge.
+	ReviewLoopMergeIncludeUnavailable = "merge_include_unavailable"
 )
 
 var reviewLoopDefaults = map[string]any{"fix_nits": "first_round", "bugbot_wait_minutes": int64(15)}
@@ -193,6 +196,9 @@ func CheckReviewLoopIntake(params Object, at time.Time) error {
 	if _, create := params["create"]; create {
 		return ReviewLoopCreateRefusal()
 	}
+	if ReviewLoopMergeIncluded(params) {
+		return ReviewLoopIncludeRefusal()
+	}
 	if !ReviewModelsIndependent(ReviewLoopModel(params, "builder"), ReviewLoopModel(params, "reviewer")) {
 		return Refusal{Code: ReviewNotIndependent}
 	}
@@ -207,6 +213,19 @@ func CheckReviewLoopIntake(params Object, at time.Time) error {
 // create shape stays in the published contract; this build makes no GitHub write for a loop.
 func ReviewLoopCreateRefusal() error {
 	return Refusal{Code: ReviewLoopPRRequired, Detail: "Open the pull request first with github.pr.create, then start the loop on it with pr."}
+}
+
+// ReviewLoopMergeIncluded reports a statement with merge mode include.
+func ReviewLoopMergeIncluded(params Object) bool {
+	merge, _ := params["merge"].(Object)
+	return merge["mode"] == "include"
+}
+
+// ReviewLoopIncludeRefusal refuses a loop that would make its own merge. The statement's include
+// mode stays in the published contract; a loop that merges needs its own amendment, because it
+// would hold the GitHub write token until the merge.
+func ReviewLoopIncludeRefusal() error {
+	return Refusal{Code: ReviewLoopMergeIncludeUnavailable, Detail: "Use merge mode off. When the loop ends approved, propose an ordinary when-ready github.merge pinned to its head."}
 }
 
 // checkReviewLoopRequest is the parameter check for a proposer's request and for a stored

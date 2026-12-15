@@ -15,10 +15,11 @@ stay awake to follow every step. When this phase is done:
    - fix rounds;
    - the CI and Bugbot gates;
    - Bugbot thread resolution;
-   - in `include` mode, the merge.
+   - in `include` mode, the merge (not in the first build, which supports `off` only; see DEC-107).
 3. No agent session polls the loop in between.
-4. A happy path takes the PR's ordinary creation approval and one loop approval (`include`), plus an ordinary merge
-   approval with `off`.
+4. A happy path takes the PR's ordinary creation approval, one loop approval and, with `off`, an ordinary merge
+   approval for the head the loop approved. With `include`, once its amendment lands, the loop approval covers the
+   merge instead.
 
 Judgement stays with the two models and the person. The engine is mechanical: it fills fixed templates, parses a fixed
 verdict grammar, counts rounds and reads gates.
@@ -42,7 +43,8 @@ verdict grammar, counts rounds and reads gates.
    - `caps`: `review_rounds`, `gate_rounds` and `runs`;
    - `fix_nits`: `first_round` (default), `always` or `never`;
    - `bugbot_wait_minutes` (0–60, default 15);
-   - `merge`: `mode` (`include` or `off`) and `method` (`squash` or `merge`; null when `off`);
+   - `merge`: `mode` (`include` or `off`) and `method` (`squash` or `merge`; null when `off`). The first build
+     supports `off` only: intake and freeze refuse `include` with `merge_include_unavailable` (DEC-107);
    - `deadline`.
 
    Freeze adds the limits texts (scope 3) and the target identities to the statement, outside `params`. The
@@ -218,9 +220,12 @@ verdict grammar, counts rounds and reads gates.
    Beacon never starts OpenCode outside an approved run.
 7. **Bugbot (DEC-106, DEC-109).**
    - The first review of each head waits for Bugbot, up to `bugbot_wait_minutes`.
-   - **Evidence.** The loop uses the existing evidence order. When that selects `write_token_check_runs`, the loop's
-     write token reads only the pinned head's check runs, within the loop's poll budget, for the wait and the gates.
-     DEC-90's rule stands: a pending or non-success run from any reporting Bugbot app blocks.
+   - **Evidence.** The loop reads CI and Bugbot only from the pinned head's REST check runs and commit statuses,
+     with the read token. It has no rollup, pinned-review or workflow-run fallback and never reads with the write
+     token: when the read token cannot read check runs, the CI and Bugbot gates stay unreadable, the wait runs its
+     full `bugbot_wait_minutes`, and the gates stop with `checks_stalled`. Fallback and write-token evidence for loops
+     come with their own amendment (DEC-107). DEC-90's rule stands: a pending or non-success run from any reporting
+     Bugbot app blocks.
    - **No carry in this phase.** A completed `skipped` or `neutral` Bugbot run never counts as success: the loop stops
      with `bugbot_not_run` for the person. Carrying an earlier head's result needs a verified, configuration-free merge
      computation and pinned evidence for the earlier head, which is more machinery than the first build should carry;
@@ -230,7 +235,10 @@ verdict grammar, counts rounds and reads gates.
    - Bugbot threads are resolved after a verified fix.
 8. **Merges (DEC-107)** use two modes. `include`: the loop approval covers the merge child at the approved head. `off`:
    the loop ends at "approved at H, gates green", and the assistant proposes an ordinary `github.merge` with
-   `when_ready`, pinned to H, which is unchanged. The loop never proposes a merge.
+   `when_ready`, pinned to H, which is unchanged. The loop never proposes a merge. **The first build supports `off`
+   only.** Intake and freeze refuse `include` with `merge_include_unavailable`: an `include` loop would hold the GitHub
+   write token from its approval until the merge, so `include`, that custody and write-token Bugbot evidence for
+   loops need their own amendment. The merge stops `merge_expired` and `merge_blocked` are reachable only then.
 9. **Restarts (DEC-108).** A run interrupted by a restart is never continued or relaunched. A loop with no child in
    flight goes to `needs_reapproval`; a loop the restart catches with a child that has not settled (made, approved,
    started, launched or unconfirmed) stops for the person with `run_failed` and the code `interrupted`, and the
@@ -285,8 +293,9 @@ verdict grammar, counts rounds and reads gates.
 
 Intake or freeze refuses a statement with these codes: `template_placeholder`, `review_not_independent`,
 `model_unavailable`, `limits_unavailable`, `git_unavailable`, `worktree_root_unconfigured`, `worktree_exists`,
-`worktree_branch_exists`, `worktree_missing`, `pr_draft`, `partial_clone_unsupported` and
-`repository_not_configured`. A caps or deadline violation is `invalid` at its parameter.
+`worktree_branch_exists`, `worktree_missing`, `pr_draft`, `partial_clone_unsupported`,
+`repository_not_configured`, `pr_required` and, in the first build, `merge_include_unavailable`. A caps or deadline
+violation is `invalid` at its parameter.
 
 Once running, a loop stops with one fixed reason:
 
@@ -298,7 +307,7 @@ Once running, a loop stops with one fixed reason:
 | Heads and targets | `build_pushed_nothing`, `fix_pushed_nothing`, `history_rewritten`, `head_moved_externally`, `pr_closed`, `pr_merged_elsewhere`, `pr_draft` (converted to draft mid-loop), `pr_not_created` (only the pre-dispatch stop for a legacy `create` loop reaching the engine; loops do not create their PR), `base_changed`, `identity_changed` |
 | People | `changes_requested` (a human's latest review), `declined` (Cancel loop) |
 | Bugbot | `bugbot_disputed`, `bugbot_not_run`, and `bugbot_resolution_unavailable` until slice 5 |
-| Gates and merge | `checks_stalled`, `merge_expired`, `merge_blocked` |
+| Gates and merge | `checks_stalled` (90 minutes of wall-clock time without a change in gate reasons, decided only on a complete snapshot; a definite check-run permission refusal with the rest of the snapshot complete counts as complete), and with `include` (after its amendment) `merge_expired` and `merge_blocked` |
 
 ## Out of scope
 
@@ -306,6 +315,8 @@ Once running, a loop stops with one fixed reason:
   through its base's merge needs its own phase and invariants.
 - Carrying Bugbot's result across a merge-only commit, and continuing a run's OpenCode session inside a loop.
 - A merge proposed by the loop. It needs its own later amendment to DEC-107.
+- Merge mode `include` in the first build, with the GitHub write token's custody until the merge and write-token
+  Bugbot evidence for loops. They need their own amendment (DEC-107).
 - Human review threads, comments, replies and PR edits. Beacon writes no GitHub text.
 - Deploys, and anything after the merge.
 - Approve-all windows limited to chosen action types, wakes and the public-repository check. They come in later phases.
@@ -322,10 +333,10 @@ Once running, a loop stops with one fixed reason:
 | DEC-103 | Each round must move the head to a strict descendant of the pinned head; a round that pushes nothing stops the loop. With no builder run active, the head must equal the pin before every step. A change of the PR's base ref stops the loop. Caps and stops follow the phase 17 tables; loops on trust-critical changes use `review_rounds` 2, set by the assistant's routine; Beacon does not classify changes. A stopped loop never restarts itself. |
 | DEC-104 | Amends DEC-59. Inside an approved loop only (apart from a read-only `config --get-regexp` partial-clone check at intake), Beacon runs a fixed list of Git commands with fixed arguments, through the reaper, with no shell, hooks and fsmonitor disabled and no Beacon credentials. Git is vetted by DEC-77's rules; a loop that needs it is refused at intake when it is missing or unsafe. Loops do not support partial clones: a checkout whose effective Git config sets `extensions.partialClone`, or any `remote.<name>.promisor` or `remote.<name>.partialclonefilter`, is refused at intake and stops a resumed loop before its next Git command (`partial_clone_unsupported`). It uses them only to check whether a pinned commit is present and, if not, fetch it from an explicit URL built from the approved repository (never a remote name; the origin URL chooses only HTTPS or SSH, recognising both `ssh://` and scp-like `user@host:path` forms), create worktrees from a pinned commit in a configured checkout (with `--no-checkout`, checking the new worktree's effective config for a partial clone before populating it; every checkout passes `--no-recurse-submodules` and submodules are never initialised), and, before each review, check the reviewer worktree for modified or untracked files (ignored files excluded) and detach it at the pinned head, holding the directory's run claim from the first check (taken without a branch check) and binding it to the review at detached H without release; Beacon verifies HEAD itself, requiring detached H from the checkout through launch, and every SHA it relies on. The person's Git configuration applies; loop runs act with the person's authority and are not a sandbox, so Beacon does not defend against configuration its own approved runs could rewrite. It never removes, resets, cleans, reuses or repairs a worktree. The loop's directory, `.git` and configuration checks detect accidental substitution and misconfiguration, not a concurrent same-user process replacing a directory, `.git` or configuration between a check and Git's launch: like the person's own approved runs, such a process acts with the person's authority, and defending against it is out of scope. |
 | DEC-105 | Before approval Beacon starts no OpenCode process for a loop. Freeze checks only that both models are in Beacon's configured model list, as `agent.run` intake and review do (`model_unavailable` otherwise); the page's two model selects sit in the freeze form, so the pair frozen is the pair selected. A provider refusal is detected when the affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch) and stops the loop with `model_unavailable` and all subsequent launches. A builder may already have pushed before a reviewer-only refusal is found; slice 3 covers the reviewer-only refusal. Amends this phase's earlier model-check design: no model request, model listing, preflight job or check step runs before approval, because a person's OpenCode configuration (plugins, tools, MCP servers, instructions) can run code at any OpenCode startup. |
-| DEC-106 | The first review of a head waits for Bugbot to conclude on it, or for `bugbot_wait_minutes` (0–60, default 15, hashed and shown). Bugbot evidence follows the existing order; under `write_token_check_runs` the loop's write token reads only the pinned head's check runs, within the loop's poll budget, and a pending or non-success run from any Bugbot app still blocks. A `skipped` or `neutral` Bugbot run never counts as success: the loop stops with `bugbot_not_run`. Carrying an earlier head's result is deferred. |
-| DEC-107 | Every loop merge is a when-ready merge pinned to one independently approved head, with a deadline no later than the loop's. `include`: the loop approval covers the merge child. `off`: the loop ends `approved` at a green head H, and the assistant proposes an ordinary when-ready `github.merge` pinned to H, which is unchanged. Amends this phase's earlier three-mode design: the loop never proposes a merge, and a loop-proposed merge needs its own later amendment. |
+| DEC-106 | The first review of a head waits for Bugbot to conclude on it from every reporting app, or for `bugbot_wait_minutes` (0–60, default 15, hashed and shown). A loop reads CI and Bugbot evidence only from the pinned head's REST check runs and commit statuses with the read token, with none of a merge's fallbacks (status rollup, pinned review, Actions workflow runs) and never with the write token: when the read token cannot read check runs, the loop's CI and Bugbot gates stay unreadable and it stops with `checks_stalled`. A pending or non-success run from any Bugbot app blocks. Fallback and write-token evidence for loops need their own amendment (DEC-107). A `skipped` or `neutral` Bugbot run never counts as success: the loop stops with `bugbot_not_run`. Carrying an earlier head's result is deferred. |
+| DEC-107 | Every loop merge is a when-ready merge pinned to one independently approved head, with a deadline no later than the loop's. `include`: the loop approval covers the merge child. `off`: the loop ends `approved` at a green head H, and the assistant proposes an ordinary when-ready `github.merge` pinned to H, which is unchanged. Amends this phase's earlier three-mode design: the loop never proposes a merge, and a loop-proposed merge needs its own later amendment. The first build supports `off` only: intake and freeze refuse `include` with `merge_include_unavailable`, because a loop that merges holds the GitHub write token until the merge; `include`, its token custody and its write-token Bugbot evidence need their own amendment. The statement schema keeps `include` (contract format 3 is append-only). |
 | DEC-108 | A restart moves every active loop with no child in flight to `needs_reapproval` and restores no authority. One fresh assertion resumes it without extending anything. A loop the restart catches with a child that has not settled (made, approved, started, launched or unconfirmed) stops for the person with `run_failed` and the code `interrupted`, with no reapproval offer; the run is never relaunched, and the person can start a new loop. A run stopped by the shutdown or restart counts as not settled whether its stop was recorded before or after the loop lapsed: the service marks the journal stopping, without waiting for journal I/O, before it stops the reaper, and a loop run's failure recorded after that carries the interruption in its own journal frame. Amends this phase's earlier rule that relaunched interrupted runs. Loop children are excluded from DEC-89's resume offers. After approval the loop reads nothing from Signal, so an outage only delays its records. Signal and GitHub replies can stop or delay a loop, never widen it. Loop records are contract format 3 with `records.review_loop`, sent only when opted in; children follow the loop's delivery choice and status ownership. |
-| DEC-109 | Amends DEC-88 and DEC-90. Beacon resolves a Bugbot thread, with no reply, only after a verified fix, under the five conditions in phase 17. Until then a resolvable thread stops the loop with `bugbot_resolution_unavailable`. A per-repository, empty-by-default `docs_only_paths` lets a missing Bugbot check pass as `docs_only`, only in loop gates and loop-made merges. Beacon writes no other GitHub text. |
+| DEC-109 | Amends DEC-88 and DEC-90. Beacon resolves a Bugbot thread, with no reply, only after a verified fix, under the five conditions in phase 17. Until then a review answer marking a supplied thread `FIXED` stops the loop with `bugbot_resolution_unavailable` as soon as that review is read, before any fix round or gate, whether or not the thread is still open. A per-repository, empty-by-default `docs_only_paths` lets a missing Bugbot check pass as `docs_only`, only in loop gates and loop-made merges. Beacon writes no other GitHub text. |
 
 ## Invariants
 
@@ -344,9 +355,9 @@ case.
 | I8 | Git runs only inside an approved loop, and only the enumerated commands with fixed arguments; the one exception is the read-only `config --get-regexp` partial-clone check at intake. Every checkout passes `--no-recurse-submodules`, and submodules are never initialised. No fetch runs when the pinned commit is present; a fetch names an explicit URL built from the approved repository (only the transport, HTTPS or SSH, comes from the origin URL), never a remote name. Worktrees are created only for a set `create_at` in a configured checkout under its root, at the pinned SHA, and are verified before use. Nothing is ever removed, reset, cleaned or repaired. Git runs through the reaper with hooks disabled; a missing or unsafe Git refuses at intake. A partial clone (`extensions.partialClone`, or any `remote.<name>.promisor` or `remote.<name>.partialclonefilter`) is refused at intake and stops a resumed loop before its next Git command, with `partial_clone_unsupported`. Worktrees are created with `--no-checkout`, and the check runs in the new worktree before it is populated. Beacon decides nothing from Git output except SHAs it reads back itself. These checks detect accidental substitution and misconfiguration; a concurrent same-user process racing them is out of scope (DEC-104). | `TestReviewLoopGitAllowlist` (including `submodule.recurse=true`: no submodule is entered), `TestReviewLoopFetchUsesApprovedURL` (object present: no fetch; HTTPS, `ssh://` and scp-like `git@github.com:owner/repo.git` origins; a rewritten origin host is ignored), `TestReviewLoopPartialCloneRefused` (each key alone, including a clone with only the remote keys; at intake and on resume before a Git command), `TestReviewLoopNewWorktreeConfigChecked` (a branch- or worktree-specific `includeIf` that enables a promisor remote only in the new worktree stops the loop with `partial_clone_unsupported` before it is populated, with no fetch), `TestReviewLoopWorktreeCreate`, `TestNoGitOutsideLoop` (only the intake config read runs before approval), `TestGitVetting` |
 | I9 | Before each review run, a reviewer worktree with modified or untracked files means no launch and a stop with `reviewer_worktree_dirty`. The worktree is left unchanged. The directory claim is taken before the first clean check without a branch check, then bound to the detached-`H` review child without release, so no other run can start there in between. | `TestReviewLoopReviewerWorktreeDirty`, `TestReviewLoopReviewerReservationHeld` (a clean reviewer at the previous head detaches to H and launches; HEAD other than detached H after the checkout stops; another run's start in the reviewer worktree is refused between the first clean check and launch) |
 | I10 | No OpenCode process starts for a loop before approval. Freeze checks only that both models are configured; the model selects sit in the freeze form, so the submitted pair is the selected pair. A provider refusal is detected when the affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch) and stops the loop with `model_unavailable` and all subsequent launches; a builder may already have pushed before a reviewer-only refusal is found. | `TestReviewLoopFreezeChecksOnlyTheModelList`, `TestReviewLoopReviewPage` (submitted pair), `TestReviewLoopModelRefusedAtFirstUse` (slice 3: builder refusal at the first build launch, reviewer-only refusal at the first review launch after a push and, with `create`, an opened PR) |
-| I11 | The first review of a head starts only after a concluded Bugbot run on that head, or after `bugbot_wait_minutes` (0 means no wait). Under `write_token_check_runs` the write token reads only the pinned head's check runs. | `TestReviewLoopWaitsForBugbot` (fake time), `TestReviewLoopWriteTokenReadsOnlyCheckRuns` |
-| I12 | A `skipped` or `neutral` Bugbot run never passes a loop gate or a loop merge; the loop stops with `bugbot_not_run`. A pending or non-success run from any Bugbot app blocks. | `TestReviewLoopBugbotSkippedStops`, `TestReviewLoopOtherBugbotAppBlocks` |
-| I13 | Merge coverage. The loop never proposes a merge. `include`: the merge is a loop child at the latest freshly approved head, made only after the head, review and Bugbot gates pass. `off`: the loop makes no merge and ends `approved` only when every gate passes, CI included; an ordinary when-ready merge pinned to that head then behaves exactly as outside a loop (no loop waiver or coverage). At most one merge per head plus one replacement; a second block stops the loop. | `TestReviewLoopMergeInclude`, `TestReviewLoopMergeOff`, `TestReviewLoopReplacementMerge` |
+| I11 | The first review of a head starts only after Bugbot concluded on that head with no Bugbot app's run still pending, or after `bugbot_wait_minutes` (0 means no wait). A loop reads Bugbot and CI only from REST check runs and commit statuses with the read token: no rollup, pinned-review or workflow-run fallback and no write token. When check runs are unreadable, the gates stay unreadable, nothing is unsealed, and the loop stops with `checks_stalled`. | `TestReviewLoopWaitsForBugbot` (fake time), `TestReviewLoopWriteTokenReadsOnlyCheckRuns` |
+| I12 | A `skipped` or `neutral` Bugbot run never passes a loop gate or a loop merge; the loop stops with `bugbot_not_run`. A pending or non-success run from any Bugbot app blocks, and one app's failure does not end the Bugbot wait while another app's run is pending. | `TestReviewLoopBugbotSkippedStops`, `TestReviewLoopOtherBugbotAppBlocks`, `TestReviewLoopBugbotWaitTracksEveryApp` |
+| I13 | Merge coverage. The loop never proposes a merge. `include`: the merge is a loop child at the latest freshly approved head, made only after the head, review and Bugbot gates pass. `off`: the loop makes no merge and ends `approved` only when every gate passes, CI included; an ordinary when-ready merge pinned to that head then behaves exactly as outside a loop (no loop waiver or coverage). At most one merge per head plus one replacement; a second block stops the loop. In the first build `include` is refused at intake and freeze with `merge_include_unavailable`, and only the `off` cases apply. | `TestReviewLoopMergeOff`, `TestReviewLoopIncludeRefused`; with the `include` amendment, `TestReviewLoopMergeInclude` and `TestReviewLoopReplacementMerge` |
 | I14 | A restart gives `needs_reapproval` (or `expired`; or, with no reapproval offer, `run_failed` with `interrupted` for a child that had not settled) and keeps the statement, counters, head and deadline. No child starts and no write happens until a fresh assertion. A resume never extends the deadline or changes caps or models. The write token never reaches disk. Unclear effects are read back, never repeated. Loop children never get a restart resume offer. | `TestReviewLoopRestartNeedsReapproval` (including a restart with a child in flight, which stops with `run_failed` and `interrupted` and offers no reapproval), `TestReviewLoopResumeKeepsBounds`, `TestReviewLoopTokenNeverOnDisk`, `TestResumeOffersSkipLoopChildren` |
 | I15 | After approval the loop makes no Signal read. With Signal down it runs to the end, and its records drain in order later. Without the capability or the opt-in, records stay local. | `TestReviewLoopRunsWithSignalDown` |
 | I16 | These Signal lies at most remove availability: forged `app.loop.*` records, claims of a loop, resume or verdict, and a capability that appears or is withdrawn mid-loop. | `TestHostileSignalReviewLoop` |
@@ -354,7 +365,7 @@ case.
 | I18 | A loop's only GitHub writes are Bugbot thread resolution with no body and the merge `PUT`; it creates no PR. | `TestReviewLoopGitHubWriteAllowlist` (fake GitHub fails on any other write: any non-GET other than the merge `PUT` and `POST /graphql` carrying a query or the `resolveReviewThread` mutation; any other GraphQL mutation fails) |
 | I19 | At most the configured number of loops are active, one per PR and one per builder worktree. One run per directory still holds. | `TestReviewLoopConcurrency` |
 | I20 | Cancel stops the active run, and records an unstarted `include` merge `declined`. A merge past `started` is reported, not undone. | `TestReviewLoopCancel` |
-| I21 | A thread is resolved only when all five DEC-109 conditions hold. Each condition failing alone leaves the thread unresolved and counted as `OPEN`. A `DISPUTED` thread stops the loop. Before slice 5, a resolvable thread stops the loop with `bugbot_resolution_unavailable` and uses no gate round. | `TestReviewLoopResolvesOnlyVerifiedThreads`, `TestReviewLoopInterimResolutionStop` |
+| I21 | A thread is resolved only when all five DEC-109 conditions hold. Each condition failing alone leaves the thread unresolved and counted as `OPEN`. A `DISPUTED` thread stops the loop. Before slice 5, any thread a review marks `FIXED` stops the loop with `bugbot_resolution_unavailable` as soon as the review is read, before a fix round or the gates, and uses no gate round, with no condition checked (the conditions come with slice 5); `OPEN` threads lead to a gate-fix round, and every fresh review child, including one made after a restart, is given the threads and answers them. | `TestReviewLoopResolvesOnlyVerifiedThreads` (slice 5), `TestReviewLoopInterimResolutionStop`, `TestReviewLoopRetriedReviewGetsThreadsAfterRestart` |
 | I22 | The docs-only waiver applies only to loop gates and loop-made merges, only when configured for the repository, and only when every changed and renamed-from path matches. A failed Bugbot run or an open thread still blocks. | `TestDocsOnlyWaiver` |
 | I23 | Status and `now.loops` carry no report text, prompt or path, and stay within the session budget. Children are readable only by the loop's owner scope, never by a supervised caller. | `TestReviewLoopStatusCarriesNoText`, `TestReviewLoopChildrenStatusOwnership` |
 | I24 | Identities. Freeze binds the checkout's and each existing worktree's directory identity, the GitHub repository and PR node IDs, and the API origin and account of both tokens; a worktree Beacon creates is recorded once. A PR is bound only at freeze (`pr`); a statement with `create` is refused with `pr_required`, and no PR is ever created, bound by read-back or adopted. On reapproval and before every Git command, launch and GitHub write, before a gate verdict is accepted and before ending `approved`, a different identity (a repointed checkout or worktree, a replaced repository or PR, another API origin or account) stops the loop with `identity_changed` before any effect. A created worktree with no recorded identity is never adopted. | `TestReviewLoopIdentitySubstitutionStops` (checkout, worktree, repository, PR, origin, account; at reapproval, at dispatch, at a gate verdict and before `approved`), `TestReviewLoopDraftRefused` (draft `pr` at freeze, draft conversion mid-loop), `TestReviewLoopCreateRefused` (intake and freeze refuse `create`; a loop makes no PR creation child) |
@@ -464,7 +475,7 @@ review runs, fix rounds, caps and stops, and model refusal at first use. 3b also
   - `docs/commands.md`: the loop view and `now.loops`.
   - `docs/configuration.md`: the active-loop limit.
 
-### Slice 4 — Gates, Bugbot ordering and merges
+### Slice 4 — Gates, Bugbot ordering and wiring
 
 - **Scope.**
   - `gates`, using `internal/prgates` at the pinned head on the when-ready cadence and budget:
@@ -472,26 +483,42 @@ review runs, fix rounds, caps and stops, and model refusal at first use. 3b also
     - `BEHIND` or `DIRTY` leads to `update`;
     - 90 minutes without a CI change stops the loop (`checks_stalled`);
     - a human `CHANGES_REQUESTED` stops it.
-  - The Bugbot wait before the first review of each head, and write-token check-run evidence.
+  - The Bugbot wait before the first review of each head, ending only when no Bugbot app's run is pending. CI and
+    Bugbot evidence come only from REST check runs and commit statuses with the read token: no rollup, pinned-review
+    or workflow-run fallback and no write token; unreadable check runs leave the gates unreadable until
+    `checks_stalled` (DEC-106). `{{checks}}` renders only the failing checks the deciding gate read used.
   - `skipped` and `neutral` Bugbot runs stop the loop with `bugbot_not_run`.
-  - The base ref check before every step and at the merge's final reads, and the re-read of a gate snapshot whose
-    base tip advanced mid-read.
-  - Both merge modes: the `include` child, and `off` ending `approved`.
-  - Following the merge wait, the replacement merge and the second-block stop.
-  - Bugbot threads are listed and answered. The interim stop `bugbot_resolution_unavailable` applies, and a `FIXED`
-    thread failing a condition counts as `OPEN`.
-  - Enable `agent.review_loop` on the socket.
-  - Remove `records.review_loop` from the capabilities that leave no gap (`unwiredCapabilities` in
-    `internal/approval/signal_peer.go`), so a server without it is then a capability gap and loop records stay local.
-- **Proves.** I6 (gate codes), I11, I12, I13, I17, I18 (the merge), and I21's interim stop.
+  - The base ref check before every step and before ending `approved`, and the re-read of a gate snapshot whose base
+    tip advanced mid-read.
+  - Merge mode `off` only: the loop ends `approved` at a green head, and intake and freeze refuse `include` with
+    `merge_include_unavailable` (DEC-107). The `include` child, the merge wait, the replacement merge and the
+    second-block stop move to the `include` amendment.
+  - Bugbot threads are listed to every fresh review child and answered. Interim rule until slice 5: any `FIXED`
+    answer stops the loop with `bugbot_resolution_unavailable` as soon as the review is read, before a fix round or
+    the gates (no resolution conditions are checked), `DISPUTED`
+    stops it with `bugbot_disputed`, and `OPEN` threads lead to a gate-fix round. A child is never shown only some threads: more than 50, or a list
+    the prompt budget would cut, stops the loop before the child with `run_failed` and `bugbot_threads_over_limit`.
+  - Every GraphQL gate read and thread page is bound to the frozen repository and pull request node IDs and base
+    ref. A mismatch on any page is terminal (`identity_changed` or `base_changed`), checked before a closed or
+    merged state is reported to the merge closure observer; only tip-only base movement is read again.
+  - Enable `agent.review_loop` on the socket and wire the engine into the service: the handler, the engine with the
+    reaper's Git, and the released limits read, when the service has agent runs, supervision, GitHub actions and the
+    paired playbook.
+  - `records.review_loop` stays in `unwiredCapabilities` (`internal/approval/signal_peer.go`): Signal does not
+    accept loop records yet, and removing it now would report a capability gap against every current Signal. It is
+    removed in the change that follows Signal accepting loop records, so a server without it is then a capability gap
+    and loop records stay local.
+- **Proves.** I6 (gate codes), I11, I12, I13 (`off`), I17, and I21's interim stop. I18's merge moves to the `include`
+  amendment.
 - **Tests.**
   - The named tests.
   - After an `off` loop ends, an ordinary when-ready merge pinned to its head runs unchanged, with no loop coverage
     or waiver.
-  - A late Bugbot thread blocks the merge wait, which leads to a gate round and a new merge.
+  - The service lists `agent.review_loop` and hands a loop proposal to its intake only when it runs the engine.
 - **Docs.**
-  - `docs/go-approvals.md`: gates and merges.
-  - `docs/trust-model.md`: merge coverage per mode.
+  - `docs/go-approvals.md`: gates, merges, the wiring and how to start a loop.
+  - `docs/trust-model.md`: merge coverage.
+  - `docs/commands.md`: `beacon act types` lists the loop.
 
 ### Slice 5 — Bugbot thread resolution and the docs-only waiver
 
@@ -517,10 +544,10 @@ Every slice runs the changed-package checks and `TestSignalFixtureGuard`. CI run
 The changed-package checks, `scripts/contract-order.sh` and `TestSignalFixtureGuard` pass in every slice, and CI passes
 on both platforms. On the owner's machine:
 
-- One PR, opened through an ordinary `github.pr.create`, goes from a brief to a merge with one loop approval
-  (`include`), in worktrees Beacon created, with no assistant session open in between.
-- Another ends `approved` at a green head H (`off`), and then merges through an ordinary when-ready `github.merge`
-  pinned to H.
+- One PR, opened through an ordinary `github.pr.create`, goes from a brief to `approved` at a green head H with one
+  loop approval (`off`), in worktrees Beacon created, with no assistant session open in between, and then merges
+  through an ordinary when-ready `github.merge` pinned to H.
+- With the `include` amendment, another goes from a brief to a merge with one loop approval (`include`).
 - One loop is restarted between runs, resumed with one assertion, and finishes with no repeated effect; one restarted
   with a run in flight stops with `run_failed` and `interrupted` and offers no reapproval.
 - One loop resolves a Bugbot thread only after a verified fix, and one stops on a disputed thread.

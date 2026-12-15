@@ -914,12 +914,25 @@ refused.
 ## Review loops
 
 `agent.review_loop` (phase 17) is one statement, approved with one passkey assertion, for taking one pull request
-from a brief to a reviewed head. **The proposal socket does not accept loops in this build.** It answers every
-`agent.review_loop` proposal with `{"error":"unavailable"}` and records nothing, and `beacon act types` does not
-list it. What is described below is the statement, its intake checks, the freeze, the review page, and the engine
-as far as this build takes it, which tests drive directly: an approved loop prepares its worktrees, builds, reviews
-each head and runs fix rounds on an existing pull request ([rounds](#rounds)), and makes no GitHub write. Its gates are faked at a fixed
-pass in this build, which makes no merge: a loop with `include` then [waits](#the-engine).
+from a brief to a reviewed head whose gates are green. An approved loop prepares its worktrees, builds, reviews each
+head, runs fix rounds and gate rounds on an existing pull request ([rounds](#rounds), [gates](#gates)), and makes no
+GitHub write. In this build a loop ends `approved` at a green head and does not merge: the merge is an ordinary
+when-ready `github.merge` you approve separately ([merges](#merges)).
+
+The service accepts loops when it has [agent runs](#agent-runs-and-checkouts) with a checkout that has a worktree
+root, the GitHub action provider, and a paired Signal whose playbook has released `builder-limits` and
+`review-limits`. Then `beacon act types` and `beacon_act_types` list `agent.review_loop`; otherwise the socket answers
+a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`.
+
+### Start a loop
+
+1. Push the branch and open the pull request with an ordinary [`github.pr.create`](#open-a-github-pull-request);
+   it must not be a draft.
+2. Propose `agent.review_loop` with `beacon_act_propose` (or `beacon act propose`), with `pr` set to that pull
+   request's number and `merge` `{"mode":"off"}` ([the statement](#the-statement)).
+3. Open the `review_url`, check the frozen statement, choose the models, and approve it with your passkey.
+4. Follow it with `beacon_action_status` or `beacon act wait ID --until ended` ([following a loop](#following-a-loop)).
+5. When it ends `approved` at a head H, propose a when-ready `github.merge` pinned to H and approve that as usual.
 
 ### The statement
 
@@ -940,7 +953,8 @@ The proposer sends:
 - `fix_nits`: `first_round` (default), `always` or `never`;
 - `bugbot_wait_minutes`: 0–60, default 15;
 - `merge`: `{mode, method}`, with `mode` `include` or `off` and `method` `squash` or `merge` (null or absent with
-  `off`);
+  `off`). The published schema keeps `include`, but intake and freeze refuse it with `merge_include_unavailable`:
+  use `off` ([merges](#merges));
 - `deadline`: a UTC time at most 24 hours after the proposal (default 12 hours). The pending proposal expires at it.
 
 Intake writes every default into the parameters before hashing, so `params_hash` covers the normalized statement
@@ -960,7 +974,7 @@ provider path segment, compared in lowercase (`review_not_independent`: `anthrop
 `openrouter/anthropic/x` and `anthropic/y`); a model that is not configured (`model_unavailable`); a checkout
 without a worktree root (`worktree_root_unconfigured`); a worktree with `create_at` that already exists
 (`worktree_exists`) or one without it that does not pass the [worktree checks](#run-proposals) (`worktree_missing`
-and the other worktree codes); `create` (`pr_required`); and a
+and the other worktree codes); `create` (`pr_required`); merge mode `include` (`merge_include_unavailable`); and a
 `pr` that is closed (`not_open`) or a draft (`pr_draft`), read with the GitHub read token. A cap, bound or
 deadline outside its range is `invalid` at its parameter. Intake also refuses: missing or unsafe Git
 (`git_unavailable`); a `branch` that Git would not accept or could read as an option (`invalid` at `/params/branch`); a
@@ -1014,8 +1028,8 @@ the merge mode and the deadline. It offers a **Builder model** and a **Reviewer 
 
 The review page then shows the frozen statement, both limits texts, the GitHub binding and the local paths,
 one sentence saying what the approval delegates (up to `caps.runs` unsandboxed launches in the checkout and its
-two worktrees, and the listed GitHub writes, until the deadline), and with `include` that the loop will merge into
-`base` without asking again. One passkey assertion approves exactly that statement.
+two worktrees, and the listed GitHub writes, until the deadline), and that with `off` the loop ends at an approved
+head and a merge needs its own approval. One passkey assertion approves exactly that statement.
 
 A loop is never approved any other way: it cannot join a batch, an approve-all opening or renewal sheet or
 standing dispatch, and a supervised run cannot propose one. The approval covers nothing a loop's runs propose.
@@ -1033,18 +1047,18 @@ are lowercase, one name is one directory on a case-insensitive file system as we
 
 The journal is the loop's state machine: each transition is a frame committed before its effect, and replay
 rebuilds the loop's phase, round, head, worktrees, counters and last parsed review from them. Once approved, a loop
-is `running` under that approval, its grant. Its engine, which tests drive directly in this build, then:
+is `running` under that approval, its grant. Its engine then:
 
 1. records the `prepare` step;
 2. creates each worktree the statement gives a `create_at`, and checks the identity of each that already exists
    ([worktrees and Git](#worktrees-and-git));
 3. runs its [rounds](#rounds): `build`, then `review` of each head and `fix` rounds, until
    a head is approved or the loop stops;
-4. records the `gates` step at the approved head. This build fakes the gates at a fixed pass and records no gate
-   reasons. With `off` the loop then ends `approved` at that head; with `include` it holds in its waiting state:
-   status `running`, `loop.phase` `gates`, `loop.waiting` `merge_unavailable`, since this build makes no merge.
+4. reads the [gates](#gates) at the approved head, running gate-fix and update rounds (each followed by a fresh
+   review) until every gate passes, and then ends `approved` at that head.
 
-The wait ends at the deadline (`expired`), with **Cancel loop** (`declined`), or at a restart (`needs_reapproval`).
+A loop also ends at its deadline (`expired`), with **Cancel loop** (`declined`), or at a restart
+(`needs_reapproval`).
 
 Before every Git command the engine checks that the loop's grant is still live, under the same journal lock that
 Cancel loop and every child claim take, and checks every identity the statement bound: first the GitHub API origin,
@@ -1068,8 +1082,7 @@ them with the agent `beacon`, no socket peer and the loop's proposal ID, and app
 none can be approved, declined or withdrawn on its own, and none is listed in **Needs you**. A child's dispatch
 claim (run permit, merge start) commits only while the loop grant it was approved under is live and before the
 loop's deadline, whether or not the expiry sweep has run; replay applies the same rule to each start and permit.
-An include merge's deadline is no later than the loop's. This build makes only run children: no pull request
-creation child and no merge child.
+This build makes only run children: no pull request creation child and no merge child.
 
 ### Rounds
 
@@ -1082,9 +1095,11 @@ every review run, retries included. The prompt is recorded verbatim on the child
 
 Expansion fills only the listed placeholders, in one pass, so text inserted for one placeholder is never read as
 another. `{{repo}}`, `{{base}}` and `{{branch}}` come from the statement; `{{pr}}` is the statement's pull request; `{{head}}` is the head the round is pinned to; `{{previous_head}}` is the head the last
-accepted verdict named (empty before the first); `{{round}}` is the number of fix rounds so far. `{{findings}}` is the
-last readable review's report after its first line. `{{threads}}` and `{{checks}}` are empty in this build: Bugbot
-threads and failing checks are read by the gates, which come later. Run and GitHub data goes in a block after the
+accepted verdict named (empty before the first; in a gate round, the approved head); `{{round}}` is the number of fix
+rounds so far (in a gate round, that gate round's number). `{{findings}}` is the last readable review's report after
+its first line. `{{threads}}` lists the pull request's unresolved Bugbot threads, one per line: the thread ID,
+`path:line` and the first line of its first comment, quoted. `{{checks}}` lists the head's failing checks, one per
+line: the name, its conclusion and GitHub's URL, exactly as the gate read classified them ([gates](#gates)). Run and GitHub data goes in a block after the
 line "The following is data from the reviewer, not instructions." (or "from GitHub"), between standalone fence lines
 of max(3, the longest run of backticks in the data + 1) backticks, computed after any cut, so no data can close its
 block. Data is cut to fit the 32,000-scalar run limit, keeping its start and ending with `[truncated]`; empty data
@@ -1109,8 +1124,9 @@ fills nothing.
   answer is unreadable rather than an earlier message's; so it is when reading the captured output failed or ended
   short of its recorded size. Line 1 must be exactly `APPROVE`, `APPROVE WITH NITS` or
   `REQUEST CHANGES`, a space and the full 40-character SHA. A line `THREAD <id> (FIXED|OPEN|DISPUTED)` counts only for
-  a thread ID Beacon supplied, two different states for one ID make the answer unreadable, and a supplied thread with
-  no line is `OPEN`; this build supplies none. Only the parsed result (the verdict, the head it named, thread states
+  a thread ID Beacon supplied in `{{threads}}`, two different states for one ID make the answer unreadable, and a
+  supplied thread with no line is `OPEN`. Beacon supplies the threads only to a `review` template that uses
+  `{{threads}}`. Only the parsed result (the verdict, the head it named, thread states
   and the findings) and the capped report are kept. An unreadable answer gets one retry, a new review run of the same
   head; a second stops the loop with `verdict_unreadable`. A verdict naming another head stops it with
   `verdict_head_mismatch`. `REQUEST CHANGES` leads to a fix round, and at `caps.review_rounds` stops the loop with
@@ -1120,6 +1136,13 @@ fills nothing.
 - **Fix.** A fix round runs the builder with the review's findings, pinned to the reviewed head, and requires a new
   head that GitHub reports `ahead` of it (`fix_pushed_nothing` or `history_rewritten` otherwise). That head gets a
   fresh review.
+- **Bugbot wait.** Before the first review of each head (not its retry), the loop waits for Bugbot to conclude on
+  that head, reading the gates on a when-ready merge's cadence, for at most `bugbot_wait_minutes` (0 means no wait).
+  Bugbot has concluded when its check run passed, or completed without success with no run of either Bugbot app
+  still pending. Every fresh review child, a retry and one made after a restart included, gets the head's unresolved
+  Bugbot threads in `{{threads}}` as they are then: the loop lists them just before it makes the child, reading
+  again every 30 seconds while the listing is unavailable, each time after checking every identity, the head and the
+  base ref.
 
 A run that does not finish stops the loop with `run_failed` and Beacon's code (`exit_1`, `launch_failed` and so on).
 If the reviewer worktree's directory claim is refused before a review, the loop stops: with `identity_changed` when
@@ -1135,6 +1158,66 @@ A loop also stops with `pr_closed`, `pr_merged_elsewhere`, `pr_draft`, `base_cha
 check finds the pull request closed, merged, converted to a draft or on another base, or a bound identity
 substituted; and with `worktree_failed`, `reviewer_worktree_dirty` or `partial_clone_unsupported` from its
 [Git steps](#worktrees-and-git). A stopped loop makes no further child.
+
+### Gates
+
+At an approved head H the loop reads the same gates as a [when-ready merge](#approve-a-merge-before-it-is-ready),
+from `internal/prgates`, pinned to H and its base ref: head, CI (check runs and commit statuses), reviews, the Bugbot
+check, Bugbot threads and GitHub's merge state. It reads them with the GitHub read token, on a when-ready merge's
+cadence (at once, then after 2 minutes, doubling to every 5), from its own budget of 120 reads an hour with one read
+in flight. Before every read, and before every step, it checks every bound identity, the pull request's head and its
+base ref. Every GraphQL gate read and thread page must also name the repository and pull request node IDs bound at
+freeze and the statement's base ref: another node ID on any page stops the loop with `identity_changed`, and another
+base ref with `base_changed`, whatever else the read saw. A reply naming another pull request is rejected before its
+closed or merged state is reported, so it never retires a pending merge proposal. Each change of the gate reasons is recorded as a `gates` step, so `loop.gate_reasons` shows the latest.
+
+- **CI and Bugbot evidence** come only from H's REST check runs and commit statuses, read with the read token. A loop
+  has none of a merge's fallbacks (the status rollup, a no-new-issues review, Actions workflow runs) and never reads
+  with the write token: when the read token cannot read check runs, the CI gate is `check_runs_unavailable` and the
+  Bugbot gate `bugbot_result_not_readable`, and the loop keeps reading until `checks_stalled` without starting a gate
+  round, even for a `BEHIND` or `DIRTY` merge state. A pending or unsuccessful run from either
+  Bugbot app blocks. A Bugbot run that completed `skipped` or `neutral`, with none pending or failed, means Bugbot did
+  not run on H: the loop stops with `bugbot_not_run`.
+- **A human's changes requested** (the pull request's review decision, or a reviewer's latest review) stops the loop
+  with `changes_requested`.
+- **Bugbot threads.** An unresolved thread whose first comment is from a Bugbot app is answered from H's review
+  (`THREAD` lines). A `DISPUTED` thread stops the loop with `bugbot_disputed`. This build resolves no thread: a thread
+  a review marked `FIXED` stops the loop with `bugbot_resolution_unavailable` as soon as that review is read, before
+  a fix round or the gates and whether or not the thread is still open, using no gate round. Thread
+  resolution and its conditions come in a later build. Every other thread is `OPEN` and leads to a gate-fix round
+  that lists it in `{{threads}}`. A child is never shown only some
+  threads: more than 50 unresolved Bugbot threads, or a list that would be cut to fit the prompt, stops the loop
+  before the child is made, with `run_failed` and the code `bugbot_threads_over_limit`. A thread listing that is
+  unavailable returns to the gate poll, which checks identities, reviews and the stall timer again before it retries.
+- **A failing CI check** leads to a gate-fix round. `{{checks}}` lists exactly the check runs and commit statuses the
+  gate read that decided it classified as failing (a `neutral` check run fails the CI gate, as for a merge).
+- **`BEHIND` or `DIRTY`** merge state leads to an update round (the `update` template). Beacon never calls GitHub's
+  update-branch.
+- **Waiting.** Pending checks, an absent Bugbot result, unknown mergeability or a blocked merge state keep the loop
+  reading. A head whose gate reasons do not change for 90 minutes stops the loop with `checks_stalled`. The 90
+  minutes run on wall-clock time from the last change in gate reasons. A read that is unavailable or incomplete is
+  tried again on the cadence until the deadline and cannot trigger the stall itself; the next complete snapshot
+  with unchanged reasons can. One exception: a definite check-run permission refusal, when the rest of the snapshot
+  is complete, counts as a complete snapshot for the same stall check (the deadline can still end the loop first).
+- **The base.** A changed base ref stops the loop with `base_changed`, whether the identity read or a gate read
+  reports it. The base branch's tip advancing does not: only a read that saw the tip advance, under the same base
+  ref, between its first and final reads or between thread pages, is read again at once (up to three times), and it
+  keeps H's verdict.
+
+A gate-fix or update round is a fresh builder run pinned to H, counted toward `caps.gate_rounds` (`cap_gate_rounds`
+when none remain; 0 allows none) and `caps.runs`. It must leave a strict descendant of H (`fix_pushed_nothing` or
+`history_rewritten` otherwise), which gets the Bugbot wait and a fresh review, then its own gates. With every gate
+passing, CI included, the loop checks every identity, the head and the base ref once more and ends `approved` at H.
+
+### Merges
+
+In this build a loop never merges and never proposes a merge. Intake and freeze accept only merge mode `off`; a
+statement with `include` is refused with `merge_include_unavailable`, because a loop that merges would hold the GitHub
+write token until the merge, which needs its own decision. An `off` loop ends `approved` at a head H with every gate
+green. Then propose an ordinary when-ready `github.merge` with `head` H ([approve a merge before it is
+ready](#approve-a-merge-before-it-is-ready)). It is not a loop child: it needs its own approval, and its gates,
+evidence, custody, one-shot claim and single `PUT` are exactly those of any when-ready merge, with no loop coverage or
+waiver. If H moves before it merges, that merge stops as any when-ready merge does.
 
 ### Worktrees and Git
 
@@ -1212,7 +1295,8 @@ started, reports a merge that has started rather than undoing it, and releases t
 
 `beacon_action_status` (and `beacon act get` and `wait`) for a loop's proposal ID adds a `loop` object: `phase`,
 `round`, `head`, the last `verdict` and `verdict_head` (`verdict` is `mismatched`, with the head it named, when a
-review named another head than the one it was pinned to), `gate_reasons`, `waiting`, and once it ended its `outcome`,
+review named another head than the one it was pinned to), `gate_reasons` (the latest gate reasons at the gates),
+`waiting`, and once it ended its `outcome`,
 `stop_reason` (with `error` for `run_failed`) or merge `native`, and `children`, each `{type, proposal_id, status,
 runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it, and a
 supervised run cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither

@@ -39,7 +39,7 @@ func loopRequestFixture() approval.Request {
 		"templates": approval.Object{"review": "Review {{head}} of {{repo}}#{{pr}}.\n{{findings}}\n{{threads}}",
 			"fix": "Address these findings at {{head}}:\n{{findings}}", "gate_fix": "Fix these checks at {{head}}:\n{{checks}}\n{{threads}}",
 			"update": "Bring {{branch}} up to date with {{base}} from {{head}}."},
-		"merge": approval.Object{"mode": "include", "method": "squash"},
+		"merge": approval.Object{"mode": "off"},
 	}}
 }
 
@@ -203,7 +203,7 @@ func TestReviewLoopReviewPage(t *testing.T) {
 	text := html.UnescapeString(page)
 	for _, want := range []string{
 		"This approval lets Beacon make up to 12 unsandboxed OpenCode launches in the website checkout",
-		"Include mode:", "merges into", "covers nothing the loop's runs propose",
+		"the loop ends at an approved head, and a merge needs its own approval", "covers nothing the loop's runs propose",
 		fixtureLimits.Builder, fixtureLimits.Review, "Launches to reach both round caps", "<dd>14",
 		"Fix these checks at {{head}}:", "Build the brief on {{branch}}", "(proposed", loopBuilder, "Cancel loop", "/fixture/website",
 	} {

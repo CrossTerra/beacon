@@ -23,6 +23,7 @@ func loopRequest() Request {
 		delete(p, k)
 	}
 	delete(p["reviewer"].(Object), "create_at")
+	p["merge"] = Object{"mode": "off"} // intake refuses include in this build
 	return Request{Type: ReviewLoop, Params: p, Reason: "Ship the brief as one pull request.", Agent: "fixture-assistant"}
 }
 

@@ -202,12 +202,12 @@ the capability is withdrawn mid-loop. Formats 1 and 2 remain compatible with exi
 types. Delivery is default-deny: only the loop's explicit opt-in, fixed at its intake, delivers the loop and its
 children, which copy the loop's choice whatever their own action types would choose. The opt-in is `agent.review_loop` in
 [`signal_record_actions`](configuration.md#approval-record-capabilities); without it every loop record stays local.
-The socket does not accept `agent.review_loop` yet.
+The service accepts `agent.review_loop` when it runs the loop engine ([review loops](go-approvals.md#review-loops)).
 
-Because the service sends no loop records yet, Beacon reports no capability gap when a server omits
+Because Signal does not accept review loop records yet, Beacon reports no capability gap when a server omits
 `records.review_loop`, as it does for `attention.get` and `attention.owed`. That changes nothing about delivery:
-loop records still require the capability as above. Phase 17 slice 4, which wires the review loop into the service,
-removes this exception, so a server without `records.review_loop` is then a capability gap and loop records stay local.
+loop records still require the capability as above. The change that follows Signal accepting loop records removes
+this exception, so a server without `records.review_loop` is then a capability gap and loop records stay local.
 
 - **The statement.** `app.action.proposed` seals the normalized parameters: `repo`, `base`, `branch`, exactly one
   of `pr` or `create` (`title`, `body`; compatibility-only: Beacon refuses a loop with `create` with `pr_required`

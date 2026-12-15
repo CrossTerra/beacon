@@ -326,6 +326,35 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runContinue = runSettings.Continue
 		runWorktreeAllowed = runs.AllowsWorktree
 	}
+	// Startup's pairing evidence. Unreadable or conflicting legacy credentials do not stop the
+	// service; they leave Signal neither paired nor unpaired.
+	var pairedSignal, unpairedSignal *actsocket.PairedSignal
+	var playbookPaired bool
+	if s := configured.Signal; s != nil {
+		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
+		if s.Paired() {
+			pairedSignal = evidence // CheckActivation and CheckJournal already passed.
+		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
+			if paired {
+				pairedSignal = evidence
+			} else {
+				unpairedSignal = evidence
+			}
+		}
+		// A v1 preparation has no assistant. A paired administrator-made install
+		// has one in the vault instead of a preparation; startup checked both slots.
+		playbookPaired = pairedSignal != nil && (!s.Paired() || s.AssistantActor() != "")
+	}
+	// Review loops need agent runs, supervision for their Git, the GitHub action provider and the
+	// released playbook of a verified pairing for their limits texts.
+	var loops *actionexec.ReviewLoopHandler
+	if runs != nil && sup != nil && playbook != nil && playbookPaired {
+		if h, err := actionexec.NewReviewLoopHandler(runs, providers, playbook.releasedRoutine, opts.Now); err == nil {
+			h.EnableEngine(j, sup, opts.StateDir)
+			handlers[approval.ReviewLoop] = h
+			loops = h
+		}
+	}
 	if len(handlers) != 0 || len(providers.Targets()) != 0 {
 		dispatch = newDispatcher(work, j, opts.Now, handlers)
 		dispatch.logPreflight = desk.LogPreflight
@@ -365,6 +394,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if handlers[approval.PRCreate] != nil && providers.PRCreateIntake() != nil {
 		enabled = append(enabled, approval.PRCreate)
 	}
+	if loops != nil {
+		enabled = append(enabled, approval.ReviewLoop)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -387,6 +419,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
 		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake}
+	if loops != nil {
+		socketOpts.CheckReviewLoop = loops.CheckIntake
+	}
 	if peer != nil {
 		var pinnedOrigin, pinnedPerson string
 		if s := configured.Signal; s != nil {
@@ -410,19 +445,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 			socketOpts.PlaybookInbox = playbook.inbox
 			socketOpts.PlaybookCapability = playbook.missing
 		}
-		evidence := &actsocket.PairedSignal{Origin: s.Origin, Handle: s.Handle}
-		if s.Paired() {
-			socketOpts.PairedSignal = evidence // CheckActivation and CheckJournal already passed.
-		} else if paired, err := s.CheckLegacyPairing(ctx, opts.StateDir); err == nil {
-			if paired {
-				socketOpts.PairedSignal = evidence
-			} else {
-				socketOpts.UnpairedSignal = evidence
-			}
-		} // Unreadable or conflicting legacy credentials do not stop the service.
-		// A v1 preparation has no assistant. A paired administrator-made install
-		// has one in the vault instead of a preparation; startup checked both slots.
-		if socketOpts.PairedSignal != nil && (!s.Paired() || s.AssistantActor() != "") {
+		socketOpts.PairedSignal, socketOpts.UnpairedSignal = pairedSignal, unpairedSignal
+		if playbookPaired {
 			socketOpts.PlaybookSessionMatches = func(origin, person string) bool {
 				return origin == s.Origin && person == s.Person
 			}
@@ -562,6 +586,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if dispatch != nil {
 		err = errors.Join(err, dispatch.wait())
+	}
+	if loops != nil {
+		loops.Wait() // each loop's advance ends with the cancelled work context
 	}
 	if runs != nil {
 		err = errors.Join(err, closeReaper(), runs.Join())
