@@ -178,8 +178,14 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 		return err
 	}
 	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
+		e.dropToken(id)
 		return nil
 	}
+	defer func() {
+		if !e.journal.LoopLive(id, v.Frozen.Version, h.now()) {
+			e.dropToken(id) // ended, cancelled or restarted: the token's life is over
+		}
+	}()
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
 	if err != nil || target.checkout.Worktrees == "" {
 		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "worktree_failed"})
@@ -189,11 +195,6 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if !stop.stopped() && err == nil {
 		stop, err = r.rounds(ctx)
 	}
-	defer func() {
-		if !e.journal.LoopLive(id, r.grant, h.now()) {
-			e.dropToken(id) // ended, cancelled or restarted: the token's life is over
-		}
-	}()
 	switch {
 	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled):
 		return nil
