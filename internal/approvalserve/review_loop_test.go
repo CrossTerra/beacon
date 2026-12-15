@@ -32,7 +32,7 @@ func loopDispatchFixture(t *testing.T) (string, *approval.Journal, approval.Prop
 	f, err := approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "fixture", Destination: approval.Object{
 		"repository_node": "R_1", "pr_node": "PR_1", "base": "main", "branch": "feature/loop", "checkout_id": "app",
 		"read_account": int64(1), "write_account": int64(1)}}, Limits: &limits,
-		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p, "", "")
+		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:5", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p, "", "")
 	must(t, err)
 	return dir, j, p, f, at
 }

@@ -121,22 +121,21 @@ func activeLoop(s *proposalState) bool {
 }
 
 // loopTarget names what one loop holds: its pull request (or the branch it will open one from)
-// and its worktrees. A worktree is named case-insensitively within its checkout, by configured
-// name and, where known, by the checkout's directory identity, since a case-insensitive file
-// system or two names for one checkout reach the same directory; and by its own directory identity
-// once it exists (bound at freeze, or recorded when the loop created it).
+// and its worktrees. A worktree is held by its worktree root's directory identity and its name
+// (names are lowercase, so on any file system one name is one directory), so checkouts that share a
+// root collide; once it exists, also by its own directory identity, bound at freeze or recorded when
+// the loop created it.
 func loopTarget(params Object, dirs *ReviewLoopDirectories, state *LoopState) (pr string, worktrees []string) {
 	repo := strings.ToLower(text(params, "repo"))
 	pr = repo + ":" + text(params, "branch")
+	if dirs == nil {
+		return pr, nil
+	}
 	for _, role := range []string{"builder", "reviewer"} {
 		name, _ := ReviewLoopWorktree(params, role)
-		name = strings.ToLower(name)
-		worktrees = append(worktrees, "name:"+strings.ToLower(text(params, "checkout"))+"/"+name)
-		if dirs != nil {
-			worktrees = append(worktrees, "in:"+dirs.Checkout+"/"+name)
-			if id := map[string]string{"builder": dirs.Builder, "reviewer": dirs.Reviewer}[role]; id != "" {
-				worktrees = append(worktrees, "dir:"+id)
-			}
+		worktrees = append(worktrees, "in:"+dirs.Root+"/"+name)
+		if id := map[string]string{"builder": dirs.Builder, "reviewer": dirs.Reviewer}[role]; id != "" {
+			worktrees = append(worktrees, "dir:"+id)
 		}
 		if state != nil && state.Worktrees[role].Identity != "" {
 			worktrees = append(worktrees, "dir:"+state.Worktrees[role].Identity)

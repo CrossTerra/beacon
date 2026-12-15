@@ -507,6 +507,15 @@ func (r *loopRun) checkDirectories() loopStop {
 			return changed
 		}
 	}
+	root, err := supervisor.PinDirectory(r.checkout.Worktrees)
+	if err != nil {
+		return changed
+	}
+	rootID := checkoutID(root)
+	root.Close()
+	if rootID != r.f.Directories.Root {
+		return changed
+	}
 	pin, err := supervisor.PinDirectory(r.checkout.Path)
 	if err != nil {
 		return changed

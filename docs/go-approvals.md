@@ -929,7 +929,8 @@ The proposer sends:
   `github.pr_create_repositories`; the loop only ever opens a ready, non-draft pull request);
 - `checkout`, a configured checkout with a worktree root;
 - `builder`: `{worktree, create_at, model, prompt}` and `reviewer`: `{worktree, create_at, model}`. Each `worktree`
-  is a name under the checkout's worktree root, and the two differ. `create_at` is the full commit SHA Beacon
+  is a lowercase name under the checkout's worktree root (`[a-z0-9][a-z0-9._-]{0,99}`; anything else is `invalid`
+  at that field), and the two differ. `create_at` is the full commit SHA Beacon
   creates the worktree at, or null (or absent) to use a worktree that already exists;
 - `templates`: `review`, `fix`, `gate_fix` and `update`, each at most 16,000 Unicode scalars, like `builder.prompt`;
 - `caps`: `review_rounds` (1–5, default 3), `gate_rounds` (0–5, default 3) and `runs` (2–20, default 12, and at
@@ -964,8 +965,8 @@ deadline outside its range is `invalid` at its parameter. Intake also refuses: m
 builder branch the checkout already has when the loop is to create the builder worktree (`worktree_branch_exists`,
 read from the refs without running Git); a loop that would hold a pull request, branch or worktree another active loop
 holds (`loop_busy`), or more loops than `active_loops` (`loop_limit`); and a partial clone
-(`partial_clone_unsupported`). A checkout or worktree root reached through a symlink is refused with
-`worktree_symlink`, and a missing one with `checkout_missing` or `worktree_missing`: a loop needs both at their own real paths. The partial-clone check is the only Git Beacon runs before approval: `git config
+(`partial_clone_unsupported`). A checkout or worktree root with a symlink in any component, or a symlink loop, is
+refused with `worktree_symlink`; one that is genuinely absent, with `checkout_missing` or `worktree_missing`: a loop needs both at their own real paths. The partial-clone check is the only Git Beacon runs before approval: `git config
 --get-regexp` in the checkout, through the reaper, which reads configuration, writes nothing and contacts no remote.
 It refuses a checkout whose effective configuration sets `extensions.partialClone`, or any
 `remote.<name>.promisor` or `remote.<name>.partialclonefilter`. Freeze checks Git and the builder branch again, but
@@ -1022,9 +1023,10 @@ again on replay. A marked proposal needs its own approval: it cannot join a batc
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
 
 Freeze and approval check the active-loop bounds again under the journal lock: at most `active_loops` loops are
-running or need reapproval, one per pull request (or, for `create`, per branch) and one per worktree. Worktrees are compared by name without
-case, within the checkout by its configured name and by its directory identity, and by their own directory
-identity once they exist, so a case variant or another name for the same directory is the same worktree.
+running or need reapproval, one per pull request (or, for `create`, per branch) and one per worktree. A loop holds a worktree by its worktree root's
+directory identity, bound at freeze, and its name, so checkouts that share a root hold the same worktrees; and, once
+the worktree exists, by its own directory identity, so another name for a held directory is held too. Because names
+are lowercase, one name is one directory on a case-insensitive file system as well.
 
 ### The engine
 
@@ -1045,7 +1047,8 @@ Cancel loop and every child claim take, and checks every identity the statement 
 the read account (`/user` with the read token), the write account (the configured user the write token was checked
 against when saved), and the repository's and pull request's node IDs; then, after those reads, the checkout's and
 each worktree's directory identity (device and inode, with the worktree checks), the checkout's own `.git` directory,
-and that the checkout and worktree root are their own real paths. The directory the command runs in must be the
+that the checkout and worktree root are their own real paths, and the worktree root's directory identity bound at
+freeze. The directory the command runs in must be the
 one bound to it. Git runs with `GIT_CEILING_DIRECTORIES` set to that directory's parent, so it never looks for a
 repository above it, and after a command other than a checkout Beacon reads `HEAD` again and requires it unchanged. A substitution stops the loop with
 `identity_changed`; a closed pull request with `pr_closed`, one converted to a draft with `pr_draft`, and a changed

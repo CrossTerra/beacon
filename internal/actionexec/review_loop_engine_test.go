@@ -1222,6 +1222,24 @@ func TestReviewLoopMissingPathsAreMissing(t *testing.T) {
 			checkWorktreeFixture(f.t, os.Symlink(f.root+"-nowhere", f.root))
 			return ""
 		}},
+		{"symlink in a parent component", "worktree_symlink", func(f *loopFixture) string {
+			parent := filepath.Join(f.home, "parent")
+			checkWorktreeFixture(f.t, os.Mkdir(parent, 0o700))
+			checkWorktreeFixture(f.t, os.Rename(f.root, filepath.Join(parent, "root")))
+			checkWorktreeFixture(f.t, os.Symlink(parent, filepath.Join(f.home, "link")))
+			f.runs.settings.Checkouts[0].Worktrees = filepath.Join(f.home, "link", "root")
+			return ""
+		}},
+		{"symlink loop in a parent component", "worktree_symlink", func(f *loopFixture) string {
+			loop := filepath.Join(f.home, "loop")
+			checkWorktreeFixture(f.t, os.Symlink(loop, loop))
+			f.runs.settings.Checkouts[0].Worktrees = filepath.Join(loop, "root")
+			return ""
+		}},
+		{"missing parent component", "worktree_missing", func(f *loopFixture) string {
+			f.runs.settings.Checkouts[0].Worktrees = filepath.Join(f.home, "absent", "root")
+			return ""
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLoopFixture(t)
@@ -1236,5 +1254,33 @@ func TestReviewLoopMissingPathsAreMissing(t *testing.T) {
 				t.Fatalf("freeze: %v", err)
 			}
 		})
+	}
+}
+
+// Loop worktree names are lowercase, refused at intake otherwise, and a loop binds its worktree
+// root's identity at freeze and checks it before every Git command.
+func TestReviewLoopWorktreeNamesAndRoot(t *testing.T) {
+	f := newLoopFixture(t)
+	r := approval.Request{Type: approval.ReviewLoop, Params: loopStatement(), Reason: "r", Agent: "fixture"}
+	r.Params["builder"].(approval.Object)["worktree"] = "Loop-Builder"
+	if err := f.h.CheckIntake(t.Context(), r); refusalCode(err) != "invalid:/params/builder/worktree" {
+		t.Fatalf("an uppercase worktree name: %v", err)
+	}
+	j := f.enable()
+	loop, _ := f.approve(j, nil)
+	root, err := supervisor.PinDirectory(f.root)
+	checkWorktreeFixture(t, err)
+	if v := f.view(j, loop.ID); v.Frozen.Directories.Root != checkoutID(root) {
+		t.Fatalf("root identity %q", v.Frozen.Directories.Root)
+	}
+	root.Close()
+	// Another directory in the root's place, even with the same worktrees moved in, is not the root.
+	checkWorktreeFixture(t, os.Rename(f.root, f.root+"-old"))
+	checkWorktreeFixture(t, os.Mkdir(f.root, 0o700))
+	checkWorktreeFixture(t, os.Rename(filepath.Join(f.root+"-old", "loop-reviewer"), filepath.Join(f.root, "loop-reviewer")))
+	f.git.reset()
+	f.advance(loop.ID)
+	if v := f.view(j, loop.ID); v.LoopState.Reason != "identity_changed" || len(f.git.recorded()) != 0 {
+		t.Fatalf("a replaced root: %+v %v", v.LoopState, commands(f.git.recorded()))
 	}
 }

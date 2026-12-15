@@ -58,7 +58,10 @@ var ReviewLoopRefusals = []string{
 }
 
 var (
-	githubNodeID       = pattern(`[A-Za-z0-9_=+/-]{1,100}`)
+	githubNodeID = pattern(`[A-Za-z0-9_=+/-]{1,100}`)
+	// loopWorktreeName is lowercase only, so no two loop worktree names can name one directory on a
+	// case-insensitive file system.
+	loopWorktreeName   = pattern(`[a-z0-9][a-z0-9._-]{0,99}`)
 	reviewThreadNative = pattern(`github:review_thread:PRRT_[A-Za-z0-9_-]{1,100}`)
 	fullSHA            = pattern(`[0-9a-f]{40}`)
 	loopTemplate       = field{max: ReviewLoopTemplateMax}
@@ -161,8 +164,7 @@ func CheckReviewLoopParams(o Object) error {
 			return Invalid("/params/" + f.key)
 		}
 	}
-	worktree := paramsSchemas[Run]["worktree"]
-	worktree.optional = false
+	worktree := loopWorktreeName
 	if _, err := checkLoopObject(o["builder"], "/params/builder", map[string]func(any) bool{
 		"worktree": worktree.matches, "create_at": nullableSHA, "model": model.matches, "prompt": loopTemplate.matches,
 	}); err != nil {

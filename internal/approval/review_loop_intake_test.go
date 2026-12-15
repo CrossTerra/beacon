@@ -29,7 +29,7 @@ func loopRequest() Request {
 // loopBindingFor gives each existing worktree a fixture identity derived from its name, as distinct
 // directories have distinct identities.
 func loopBindingFor(p Proposal) (Binding, ReviewLoopDirectories) {
-	dirs := ReviewLoopDirectories{Checkout: "vol:1/inode:2"}
+	dirs := ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:5"}
 	identity := func(name string) string {
 		h := fnv.New32a()
 		h.Write([]byte(name))
@@ -89,6 +89,8 @@ func TestReviewLoopIntakeRules(t *testing.T) {
 		"neither pr nor create": {func(p Object) { delete(p, "pr") }, Invalid("/params/pr")},
 		"draft field":           {func(p Object) { p["draft"] = true }, Invalid("/params/draft")},
 		"same worktree":         {func(p Object) { p["reviewer"].(Object)["worktree"] = "loop-builder" }, Invalid("/params/reviewer/worktree")},
+		"uppercase worktree":    {func(p Object) { p["builder"].(Object)["worktree"] = "Loop-Builder" }, Invalid("/params/builder/worktree")},
+		"case variant worktree": {func(p Object) { p["reviewer"].(Object)["worktree"] = "Loop-builder" }, Invalid("/params/reviewer/worktree")},
 		"short create_at":       {func(p Object) { p["builder"].(Object)["create_at"] = "abc" }, Invalid("/params/builder/create_at")},
 		"launch rule":           {func(p Object) { p["caps"] = Object{"review_rounds": int64(5), "runs": int64(11)} }, Invalid("/params/caps/runs")},
 		"runs over bound":       {func(p Object) { p["caps"] = Object{"runs": int64(21)} }, Invalid("/params/caps/runs")},

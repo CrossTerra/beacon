@@ -90,7 +90,7 @@ func runningSocketLoop(t *testing.T, dir string, s *Server) (string, approval.Pr
 	f, err := approval.Resolved{Binding: approval.Binding{Origin: "https://api.github.com", Account: "fixture", Destination: object{
 		"repository_node": "R_1", "pr_node": "PR_1", "base": "main", "branch": "feature/loop", "checkout_id": "website",
 		"read_account": int64(1), "write_account": int64(1)}}, Limits: &limits,
-		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p.Proposal, "", "")
+		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:5", Reviewer: "vol:1/inode:3"}}.FreezeLoop(p.Proposal, "", "")
 	check(t, err)
 	check(t, s.journal.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, time.Now()))
 	grant := f.Version

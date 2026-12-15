@@ -31,7 +31,9 @@ verdict grammar, counts rounds and reads gates.
      `pr_create_repositories`; the loop always creates a ready, non-draft PR);
    - `checkout`, a configured checkout name;
    - `builder`: `worktree`, `create_at`, `model` and `prompt` (the build child's template, scope 3);
-   - `reviewer`: `worktree`, `create_at` and `model`;
+   - `reviewer`: `worktree`, `create_at` and `model`. Worktree names are lowercase (`[a-z0-9][a-z0-9._-]{0,99}`),
+     so one name is one directory on any file system; a loop holds a worktree by its root's directory identity and
+     its name, and by its own directory identity once it exists;
    - `templates`: `review`, `fix`, `gate_fix` and `update`, each at most 16,000 Unicode scalars;
    - `caps`: `review_rounds`, `gate_rounds` and `runs`;
    - `fix_nits`: `first_round` (default), `always` or `never`;
@@ -409,7 +411,7 @@ slice 4 lands code that the socket does not yet accept: `agent.review_loop` is r
   - Intake validation:
     - exactly one of `pr` (non-draft) or `create`;
     - the repository allowlist for `create`;
-    - worktree names and `create_at` SHAs;
+    - worktree names (lowercase) and `create_at` SHAs;
     - placeholders per template;
     - caps, the launch rule and the deadline.
   - Independence at intake and at freeze after a model edit. The page offers both model selects.

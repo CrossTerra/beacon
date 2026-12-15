@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 // The released routines whose first fenced markdown block a loop statement binds (DEC-101).
@@ -159,6 +161,33 @@ func (h *ReviewLoopHandler) checkModels(params approval.Object) error {
 	return nil
 }
 
+// symlinkFreePath checks each component of an absolute path without following symlinks. A
+// symlink anywhere, or a symlink loop (ELOOP), is worktree_symlink; only genuine absence on a
+// symlink-free path is the missing code; any other failure is unavailable.
+func symlinkFreePath(path, missing string) error {
+	symlink := approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return refusal(missing)
+	}
+	current := "/"
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		switch {
+		case err == nil && info.Mode()&os.ModeSymlink != 0, errors.Is(err, syscall.ELOOP):
+			return symlink
+		case errors.Is(err, os.ErrNotExist):
+			return refusal(missing)
+		case err != nil:
+			return refusal("unavailable")
+		}
+	}
+	return nil
+}
+
 // directories checks the checkout and both worktrees by DEC-59/DEC-60's directory checks and
 // returns their identities. A worktree with create_at must not exist yet; one without must.
 func (h *ReviewLoopHandler) directories(params approval.Object) (approval.ReviewLoopDirectories, error) {
@@ -172,17 +201,17 @@ func (h *ReviewLoopHandler) directories(params approval.Object) (approval.Review
 		return d, approval.Refusal{Code: "worktree_root_unconfigured", Detail: "This checkout has no configured worktree root."}
 	}
 	// A loop refuses, rather than resolves, a checkout or worktree root reached through a symlink.
-	// A path that is not there is missing, not a symlink.
 	for _, p := range []struct{ path, missing string }{{target.checkout.Path, "checkout_missing"}, {target.checkout.Worktrees, "worktree_missing"}} {
-		real, err := filepath.EvalSymlinks(p.path)
-		if err == nil && real == p.path {
-			continue
+		if err := symlinkFreePath(p.path, p.missing); err != nil {
+			return d, err
 		}
-		if info, lerr := os.Lstat(p.path); err != nil && (lerr != nil || info.Mode()&os.ModeSymlink == 0) {
-			return d, refusal(p.missing)
-		}
-		return d, approval.Refusal{Code: "worktree_symlink", Detail: "The checkout and its worktree root must be their own real paths, not reached through a symlink."}
 	}
+	root, err := supervisor.PinDirectory(target.checkout.Worktrees)
+	if err != nil {
+		return d, refusal("worktree_missing")
+	}
+	d.Root = checkoutID(root)
+	_ = root.Close()
 	pin, err := target.pin()
 	if err != nil {
 		return d, err

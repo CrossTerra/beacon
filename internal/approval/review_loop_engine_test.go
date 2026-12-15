@@ -289,7 +289,9 @@ func TestReviewLoopResumeKeepsBounds(t *testing.T) {
 		"model":   func(f *Frozen) { f.Params["reviewer"].(Object)["model"] = "google/gemini-2.5-pro" },
 		"limits":  func(f *Frozen) { f.Limits = &ReviewLoopLimits{Builder: "x", Review: "y"} },
 		"account": func(f *Frozen) { f.Destination["write_account"] = int64(7) },
-		"dirs":    func(f *Frozen) { f.Directories = &ReviewLoopDirectories{Checkout: "vol:9/inode:9"} },
+		"dirs": func(f *Frozen) {
+			f.Directories = &ReviewLoopDirectories{Checkout: "vol:9/inode:9", Root: "vol:9/inode:8"}
+		},
 	} {
 		changed := cloneFrozen(next)
 		change(&changed)
@@ -541,28 +543,22 @@ func TestReviewLoopConcurrency(t *testing.T) {
 	if err := j.LoopCapacity(NormalizeReviewLoopParams(loopRequest().Params, t0), nil); !refusedWith(err, "loop_busy") {
 		t.Fatalf("intake capacity: %v", err)
 	}
-	// A case variant, or another checkout name for the same checkout directory, is the same
-	// worktree; so is another name that resolves to a directory another loop already holds.
-	variant := NormalizeReviewLoopParams(loopRequest().Params, t0)
-	variant["pr"], variant["branch"] = int64(45), "feature/four"
-	variant["builder"].(Object)["worktree"], variant["reviewer"].(Object)["worktree"] = "Loop-Builder", "r4"
-	if err := j.LoopCapacity(variant, nil); !refusedWith(err, "loop_busy") {
-		t.Fatalf("a case variant of a held worktree: %v", err)
-	}
+	// Another checkout name that shares the worktree root holds the same worktree; a different root
+	// does not; and a directory another loop holds is held under any name.
 	alias := NormalizeReviewLoopParams(loopRequest().Params, t0)
 	alias["pr"], alias["branch"], alias["checkout"] = int64(45), "feature/four", "beacon-alias"
-	alias["builder"].(Object)["worktree"], alias["reviewer"].(Object)["worktree"] = "B2", "r4"
-	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:1/inode:2"}); !refusedWith(err, "loop_busy") {
-		t.Fatalf("another name for the same checkout: %v", err)
+	alias["builder"].(Object)["worktree"], alias["reviewer"].(Object)["worktree"] = "b2", "r4"
+	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:7/inode:7", Root: "vol:1/inode:5"}); !refusedWith(err, "loop_busy") {
+		t.Fatalf("another checkout sharing the worktree root: %v", err)
 	}
-	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:9/inode:9"}); !refusedWith(err, "loop_limit") {
-		t.Fatalf("a different checkout with the same worktree name: %v", err)
+	if err := j.LoopCapacity(alias, &ReviewLoopDirectories{Checkout: "vol:7/inode:7", Root: "vol:9/inode:9"}); !refusedWith(err, "loop_limit") {
+		t.Fatalf("a different worktree root with the same name: %v", err)
 	}
 	held := loopView(t, j, first.ID, t0).Frozen.Directories.Reviewer
 	same := NormalizeReviewLoopParams(loopRequest().Params, t0)
 	same["pr"], same["branch"] = int64(45), "feature/four"
 	same["builder"].(Object)["worktree"], same["reviewer"].(Object)["worktree"] = "b4", "another-name"
-	if err := j.LoopCapacity(same, &ReviewLoopDirectories{Checkout: "vol:9/inode:9", Reviewer: held}); !refusedWith(err, "loop_busy") {
+	if err := j.LoopCapacity(same, &ReviewLoopDirectories{Checkout: "vol:7/inode:7", Root: "vol:9/inode:9", Reviewer: held}); !refusedWith(err, "loop_busy") {
 		t.Fatalf("a held worktree directory under another name: %v", err)
 	}
 	// A loop that needs reapproval still holds its place; an ended loop frees it.

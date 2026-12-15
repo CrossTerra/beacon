@@ -49,7 +49,7 @@ func loopResolved(p approval.Proposal) approval.Resolved {
 		"repository_node": "R_kgDOFixture01", "pr_node": "PR_kwDOFixture42", "base": p.Params["base"], "branch": p.Params["branch"],
 		"checkout_id": p.Params["checkout"], "read_account": int64(123), "write_account": int64(123)}},
 		AccountLabel: "fixture-writer", DestinationLabel: approval.ReviewLoopTarget(p.Params), Limits: &limits,
-		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Reviewer: "vol:1/inode:3"},
+		Directories: &approval.ReviewLoopDirectories{Checkout: "vol:1/inode:2", Root: "vol:1/inode:5", Reviewer: "vol:1/inode:3"},
 		Facts:       approval.Object{"Checkout": "/fixture/website"}}
 }
 
