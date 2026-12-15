@@ -39,7 +39,24 @@ type runReport struct {
 var providerRefusals = []string{"ProviderModelNotFoundError", "ModelNotFoundError", "ProviderNotFoundError", "ProviderAuthError", "ProviderInitError"}
 
 func readRunReport(f *os.File, size int64) runReport {
-	return parseRunReport(io.NewSectionReader(f, 0, size))
+	src := &countingReader{r: io.NewSectionReader(f, 0, size)}
+	report := parseRunReport(src)
+	if src.n != size {
+		report.message = "" // the loop parses only a clean read of the whole captured output
+	}
+	return report
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // RecoverRunSession reads retained output after the startup sweep. The journal has checked
@@ -161,6 +178,9 @@ func parseRunReport(src io.Reader) runReport {
 		}
 		line, skipping = line[:0], false
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				complete = false // a read that failed may have lost the final message
+			}
 			break
 		}
 	}

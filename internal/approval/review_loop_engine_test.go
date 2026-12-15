@@ -1042,3 +1042,84 @@ func TestReviewLoopReviewFrames(t *testing.T) {
 		})
 	}
 }
+
+// A graceful shutdown that stops a loop's run interrupts the loop whether the run's stop was
+// recorded before or after the loop lapsed: it is never offered for reapproval.
+func TestReviewLoopShutdownStopsInterruptTheLoop(t *testing.T) {
+	for name, stop := range map[string]func(*Journal, Proposal, int64){
+		"stopped at quit before the lapse": func(j *Journal, loop Proposal, grant int64) {
+			run := launchedLoopRun(t, j, loop, grant, "build", loopHead)
+			must(t, j.RecordRunner(run.ID, RunnerEvent{Kind: RunnerFailed, Error: RunStoppedAtQuit, Restart: true}, t0))
+		},
+		"supervision ended before the lapse": func(j *Journal, loop Proposal, grant int64) {
+			run := launchedLoopRun(t, j, loop, grant, "build", loopHead)
+			must(t, j.RecordRunner(run.ID, RunnerEvent{Kind: RunnerFailed, Error: "supervisor_ended"}, t0))
+		},
+		"stopped before its permit": func(j *Journal, loop Proposal, grant int64) {
+			run := startedLoopRun(t, j, loop, grant)
+			must(t, j.FailUnclaimed(run.ID, Result{ConfirmedBy: "pre_dispatch", Error: "stopped"}, t0))
+		},
+		"still working at the lapse": func(j *Journal, loop Proposal, grant int64) {
+			launchedLoopRun(t, j, loop, grant, "build", loopHead)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := scratch(t)
+			j := open(t, dir, t0)
+			loop, grant := runningLoop(t, j, nil)
+			stop(j, loop, grant)
+			must(t, j.Shutdown(t0))
+			v := loopView(t, j, loop.ID, t0)
+			if v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted {
+				t.Fatalf("after shutdown: %s %+v", v.Status, v.LoopState)
+			}
+			j = reopen(t, j, dir, t0)
+			if v := loopView(t, j, loop.ID, t0); v.Status != LoopEnded || v.Approvable() {
+				t.Fatalf("replayed: %s", v.Status)
+			}
+		})
+	}
+	// A run that failed on its own before the restart has settled: the loop resumes to stop on it.
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, grant := runningLoop(t, j, nil)
+	run := launchedLoopRun(t, j, loop, grant, "build", loopHead)
+	must(t, j.RecordRunner(run.ID, RunnerEvent{Kind: RunnerFailed, Error: "exit_1"}, t0))
+	must(t, j.Shutdown(t0))
+	if v := loopView(t, j, loop.ID, t0); v.Status != "needs_reapproval" {
+		t.Fatalf("a run's own failure: %s %+v", v.Status, v.LoopState)
+	}
+}
+
+// A graceful shutdown with the loop's PR creation claimed and unanswered stops the loop as
+// interrupted, independent of the POST's result; a 201 that then arrives is recorded on the child
+// and the ended loop, whose stop reason stays true.
+func TestReviewLoopShutdownDuringPRCreate(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, grant := runningLoop(t, j, func(r *Request) {
+		delete(r.Params, "pr")
+		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
+		r.Params["merge"] = Object{"mode": "off"}
+	})
+	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
+	must(t, err)
+	f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
+		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
+	must(t, err)
+	must(t, j.ApproveLoopChild(f, grant, t0))
+	_, err = j.Start(pr.ID, t0)
+	must(t, err)
+	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
+	must(t, j.Shutdown(t0))
+	receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
+	must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0))
+	j = reopen(t, j, dir, t0)
+	v := loopView(t, j, loop.ID, t0)
+	if v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted || v.LoopState.PRNode != "PR_kwDOFixture42" {
+		t.Fatalf("loop: %s %+v", v.Status, v.LoopState)
+	}
+	if c := loopView(t, j, pr.ID, t0); c.Status != "executed" {
+		t.Fatalf("the create child is %s", c.Status)
+	}
+}

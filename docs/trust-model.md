@@ -242,8 +242,10 @@ that moves between runs, including while the reviewer worktree is detached, stop
 The loop's only GitHub write in this build is its own pull request creation, with the frozen title and body and
 never as a draft. Only a loop with `create` unseals the write token, at its passkey assertion and after
 authenticating the token's own account against the bound write account; it holds the token in a locked page only
-until that create attempt and erases it right after, whatever the outcome, or earlier if the loop ends, stops, is
-cancelled, reaches its deadline or its engine stops. The passkey-derived key is never kept, the token never reaches
+until that create attempt and erases it right after, whatever the outcome. A watcher erases the page the moment the
+grant's deadline passes or the service shuts down, and Cancel loop and the loop's end erase it, whatever the engine
+is doing then; a create that finds the token erased is refused before its `POST`. This is the custody a when-ready
+merge uses across its wait: a locked page unsealed at the assertion and held until its one write. The passkey-derived key is never kept, the token never reaches
 disk, and the runs never receive it. A loop bound to an existing pull request never unseals the token. The loop never adopts a pull
 request: only a successful response to its own `POST` carrying the node ID binds one, and any other outcome stops the
 loop with `pr_not_created`, with no read-back ([PR creation](../internal/actionexec/github_pr.go),

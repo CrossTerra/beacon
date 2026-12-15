@@ -368,6 +368,7 @@ var errLoopPRNotCreated = errors.New("the loop's pull request was not created")
 // reply binds nothing, and only a 201 matching the pinned draft from the write token's account and
 // carrying a node ID binds the PR, in one journal frame with the child's result.
 func (h *prCreateHandler) runLoop(ctx context.Context, j *approval.Journal, v approval.View, write keychain.Secret) (int64, error) {
+	defer write.Clear() // the copy lives only for this call; an erased token arrives empty and is refused
 	if v.Loop == "" || !j.MayDispatch(v.ID) {
 		_ = stopBeforeDispatch(j, v.ID, h.now())
 		return 0, errLoopPRNotCreated

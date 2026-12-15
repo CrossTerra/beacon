@@ -681,9 +681,7 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 		_ = stopBeforeDispatch(r.e.journal, child.ID, r.h.now())
 		return loopNext{}, stop, err
 	}
-	write := r.e.writeToken(r.id, r.grant, r.h.now())
-	_, err = r.h.github.pr.runLoop(ctx, r.e.journal, v, write)
-	write.Clear()
+	_, err = r.h.github.pr.runLoop(ctx, r.e.journal, v, r.e.writeToken(r.id, r.grant, r.h.now()))
 	r.e.dropToken(r.id) // the loop's only write is this attempt, whatever its outcome
 	if err != nil {
 		if refusalIs(err, "account_mismatch") || refusalIs(err, "not_a_user") || refusalIs(err, "repository_changed") {
@@ -697,26 +695,41 @@ func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, 
 	return loopNext{phase: "review", head: head}, loopStop{}, nil
 }
 
-// holdToken keeps a loop's write token in a locked page for the loop's life.
-func (e *loopEngine) holdToken(id string, write keychain.Secret) {
-	if write.Empty() {
+// heldToken is a loop's write token in its own locked page, with the watcher that erases it.
+type heldToken struct {
+	locked *keychain.LockedSecret
+	stop   context.CancelFunc
+}
+
+// holdToken keeps a loop's write token in a locked page until its create attempt. A watcher erases
+// the page the moment ctx ends (the service shuts down) or until passes (the grant's deadline),
+// whatever the engine is doing then; Cancel loop, the create attempt and the end of the advance
+// erase it too.
+func (e *loopEngine) holdToken(ctx context.Context, id string, write keychain.Secret, until time.Duration) {
+	if write.Empty() || until <= 0 {
 		return
 	}
 	locked, err := write.LockedCopy()
 	if err != nil {
-		return // the loop's GitHub writes then fail before dispatch
+		return // the loop's GitHub write then fails before dispatch
 	}
+	watch, stop := context.WithTimeout(ctx, until)
+	held := &heldToken{locked: locked, stop: stop}
 	e.mu.Lock()
 	previous := e.tokens[id]
-	e.tokens[id] = locked
+	e.tokens[id] = held
 	e.mu.Unlock()
 	if previous != nil {
-		previous.Clear()
+		e.erase(id, previous)
 	}
+	go func() {
+		<-watch.Done()
+		e.erase(id, held)
+	}()
 }
 
-// writeToken is a copy of the loop's write token for one write while the loop's grant is live;
-// the caller clears it.
+// writeToken is a copy of the loop's write token for its one write, while the loop's grant is live
+// and the page has not been erased; empty otherwise. The caller clears the copy.
 func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.Secret {
 	if !e.journal.LoopLive(id, grant, at) {
 		e.dropToken(id)
@@ -724,16 +737,29 @@ func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.S
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.tokens[id].DispatchCopy()
+	if held := e.tokens[id]; held != nil {
+		return held.locked.DispatchCopy()
+	}
+	return keychain.Secret{}
 }
 
 // dropToken erases a loop's write token.
 func (e *loopEngine) dropToken(id string) {
 	e.mu.Lock()
-	locked := e.tokens[id]
-	delete(e.tokens, id)
+	held := e.tokens[id]
 	e.mu.Unlock()
-	if locked != nil {
-		locked.Clear()
+	if held != nil {
+		e.erase(id, held)
 	}
+}
+
+// erase clears one held page, under the lock writeToken copies it under, and ends its watcher.
+func (e *loopEngine) erase(id string, held *heldToken) {
+	e.mu.Lock()
+	if e.tokens[id] == held {
+		delete(e.tokens, id)
+	}
+	held.locked.Clear()
+	e.mu.Unlock()
+	held.stop()
 }

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -1196,5 +1198,65 @@ func TestReviewLoopCreatedAfterCancelIsRecorded(t *testing.T) {
 		if c := f.view(j, child); c.Type == approval.PRCreate && (c.Status != "executed" || c.Outcome.Native != "github:pr:acme/created#7") {
 			t.Fatalf("the create child is %s %+v", c.Status, c.Outcome)
 		}
+	}
+}
+
+// The write token's page is erased the moment the grant's deadline passes or the service shuts
+// down, while the engine is still busy and before any advance returns, and a create attempt after
+// that finds no token and is refused before its POST.
+func TestReviewLoopWriteTokenErasedWhenTheGrantEnds(t *testing.T) {
+	for _, end := range []string{"deadline", "shutdown"} {
+		t.Run(end, func(t *testing.T) {
+			f := newLoopFixture(t)
+			j := f.enable()
+			loop, _ := f.approve(j, createMode)
+			ctx, shutdown := context.WithCancel(t.Context())
+			defer shutdown()
+			f.h.loop.dropToken(loop.ID)
+			write := secret("fixture-sealed")
+			f.h.loop.holdToken(ctx, loop.ID, write, map[string]time.Duration{"deadline": 50 * time.Millisecond, "shutdown": time.Hour}[end])
+			erased := false
+			f.script(func(int) fakeRun {
+				if end == "shutdown" {
+					shutdown()
+				}
+				// The build is still working: nothing has returned to the engine yet.
+				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !erased; time.Sleep(10 * time.Millisecond) {
+					erased = !f.holdsToken(loop.ID)
+				}
+				return f.pushed()
+			}, nil)
+			f.advance(loop.ID)
+			v := f.view(j, loop.ID)
+			if !erased || v.LoopState.Reason != "pr_not_created" || len(f.writes) != 0 {
+				t.Fatalf("erased during the build %v; loop %+v, writes %v", erased, v.LoopState, f.writes)
+			}
+			for _, id := range v.LoopState.Children {
+				if c := f.view(j, id); c.Type == approval.PRCreate && (c.Outcome == nil || c.Outcome.Error != "credential_unavailable") {
+					t.Fatalf("the create child: %s %+v", c.Status, c.Outcome)
+				}
+			}
+		})
+	}
+}
+
+// A read error after a valid verdict leaves the final message unread: the verdict fails closed.
+func TestReviewLoopVerdictFailsClosedOnReadError(t *testing.T) {
+	approve := `{"type":"text","part":{"id":"p1","messageID":"m1","text":"APPROVE ` + strings.Repeat("a", 40) + `"}}` + "\n"
+	r := parseRunReport(io.MultiReader(strings.NewReader(approve), iotest.ErrReader(errors.New("read failed"))))
+	if r.message != "" || !strings.HasPrefix(r.text, "APPROVE") {
+		t.Fatalf("message %q", r.message)
+	}
+	// A captured range read short is not clean either.
+	file := filepath.Join(t.TempDir(), "output")
+	checkWorktreeFixture(t, os.WriteFile(file, []byte(approve), 0o600))
+	out, err := os.Open(file)
+	checkWorktreeFixture(t, err)
+	defer out.Close()
+	if r := readRunReport(out, int64(len(approve))+100); r.message != "" {
+		t.Fatalf("a short read kept %q", r.message)
+	}
+	if r := readRunReport(out, int64(len(approve))); !strings.HasPrefix(r.message, "APPROVE") {
+		t.Fatalf("a clean read lost %q", r.message)
 	}
 }

@@ -1111,15 +1111,18 @@ fills nothing.
   unseals the write token: only a loop with `create` does, at its assertion, after reading the token's own account
   with the token and requiring the bound write account (`identity_changed` otherwise; at reapproval the loop stops).
   The token is held in a locked page only until the create attempt and erased right after it, whatever its outcome,
-  or earlier when the loop ends, stops, is cancelled, reaches its deadline, pauses or the service stops; everything
-  the engine does in flight, the create included, ends at the deadline. The passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
+  or earlier: a watcher erases it the moment the deadline passes or the service shuts down, whatever the engine is
+  doing then, and Cancel loop, the loop's end and a paused advance erase it too. A create that finds the token erased
+  is refused before its `POST` (`pr_not_created`). Everything the engine does in flight, the create included, ends
+  at the deadline. The passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
   otherwise). Each review is a fresh run in the reviewer worktree detached at the head
   ([worktrees and Git](#worktrees-and-git)); every identity check from the detach to the launch, including the one
   before each Git command, also requires the pull request's head to still be that head. Beacon parses its final assistant message in memory before the report
   is capped at 32,000 characters (the cap keeps the tail), as written, with no leading blank lines trimmed. If any
   line of the run's output was skipped or could not be read whole, the final message may be the lost one, so the
-  answer is unreadable rather than an earlier message's. Line 1 must be exactly `APPROVE`, `APPROVE WITH NITS` or
+  answer is unreadable rather than an earlier message's; so it is when reading the captured output failed or ended
+  short of its recorded size. Line 1 must be exactly `APPROVE`, `APPROVE WITH NITS` or
   `REQUEST CHANGES`, a space and the full 40-character SHA. A line `THREAD <id> (FIXED|OPEN|DISPUTED)` counts only for
   a thread ID Beacon supplied, two different states for one ID make the answer unreadable, and a supplied thread with
   no line is `OPEN`; this build supplies none. Only the parsed result (the verdict, the head it named, thread states
@@ -1203,11 +1206,15 @@ offers the persisted statement unchanged. That check makes one bounded GitHub re
 review is refused for now rather than waiting, and the dispatcher is never held for longer retries. The statement is offered no model edit, and a freeze that differs in any way, including the deadline,
 caps or models, is refused. One fresh assertion resumes the loop where it stopped. That is only for a loop with no
 child in flight: a restart that catches a child the loop made before it settled (made, approved, started, launched
-or unconfirmed) stops the loop for you, with no reapproval offer. A run is never continued or relaunched; the loop
+or unconfirmed), or a run the shutdown or restart stopped (`stopped_at_quit`, `supervisor_ended`, `interrupted`, or
+stopped before its launch permit) whether that was recorded before or after the loop lapsed, stops the loop for you,
+with no reapproval offer. A run is never continued or relaunched; the loop
 stops with `run_failed` and the code `interrupted`, or with `pr_not_created` for its pull request creation, and you
 can start a new loop. A loop past its deadline at the
 restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying
-the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry.
+the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry. At a graceful
+shutdown, while that `POST` may still answer, the loop stops with `run_failed` and `interrupted` instead, and a 201
+that then arrives is recorded on the child and the ended loop.
 
 **Cancel loop** on the proposal page ends a running loop, or one that needs reapproval, as `declined` (before
 approval it declines the proposal as before). It takes the journal lock every child claim takes, so a claim either

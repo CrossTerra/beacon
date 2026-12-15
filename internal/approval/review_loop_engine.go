@@ -425,6 +425,10 @@ func (j *Journal) lapseLoop(s *proposalState, at time.Time) error {
 		return j.endLoop(s, LoopEnd{Outcome: "stopped", Reason: reason, Error: code, Head: l.Head}, at)
 	}
 	switch {
+	case l.PRCreateClaimed && l.PRNode == "" && j.stopping:
+		// A graceful shutdown stops the loop while its claimed POST may still answer: the reason
+		// says only that the shutdown interrupted it, and a 201 that arrives is recorded as well.
+		return stopped("run_failed", LoopInterrupted)
 	case l.PRCreateClaimed && l.PRNode == "":
 		return stopped("pr_not_created", "")
 	case !at.Before(s.ExpiresAt):
@@ -444,17 +448,23 @@ func (j *Journal) lapseLoop(s *proposalState, at time.Time) error {
 }
 
 // loopChildSettled reports whether a child has a final outcome a resumed loop can act on: a run
-// whose finish or failure was recorded, or that never started and cannot start now, and a
-// finished PR creation. A child made, approved, started, launched or unconfirmed has not settled.
+// whose finish or failure of its own was recorded, and a finished PR creation. A child made,
+// approved, started, launched or unconfirmed has not settled, nor has a run a shutdown or restart
+// stopped, whether its stop was recorded before or after the loop lapsed.
 func loopChildSettled(c *proposalState) bool {
 	switch c.Status {
 	case "pending", "approved", "started", "outcome_unknown":
 		return false
 	case "executed":
-		return c.Type != Run || c.RunOutcome.Kind.terminal()
+		return c.Type != Run || c.RunOutcome.Kind.terminal() && !slices.Contains(loopShutdownStops, c.RunOutcome.Error)
+	case "failed":
+		return c.Type != Run || c.Outcome == nil || c.Outcome.Error != "stopped" // stopped before dispatch by the shutdown
 	}
 	return true
 }
+
+// loopShutdownStops are the run failures a shutdown or restart causes, never the run's own.
+var loopShutdownStops = []string{RunStoppedAtQuit, "supervisor_ended", "interrupted"}
 
 // AddLoopChild records a proposal the loop makes for its own step while its grant is live. The
 // child names the loop, copies its delivery choice and has no socket peer (DEC-100).

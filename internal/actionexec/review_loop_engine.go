@@ -63,7 +63,7 @@ type loopEngine struct {
 	mu      sync.Mutex
 	workers map[string]context.CancelFunc
 	holds   map[string]*reviewerHold
-	tokens  map[string]*keychain.LockedSecret // each running loop's GitHub write token
+	tokens  map[string]*heldToken // the write token of a loop still to create its pull request
 	group   sync.WaitGroup
 }
 
@@ -84,7 +84,7 @@ func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
 			case <-t.C:
 				return true
 			}
-		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}, tokens: map[string]*keychain.LockedSecret{}}
+		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}, tokens: map[string]*heldToken{}}
 	h.loop.launch = func(ctx context.Context, v approval.View) error { return h.runs.Run(ctx, j, v, keychain.Secret{}) }
 	h.intakeGit = git // the read-only partial-clone check is the only Git intake runs
 	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
@@ -98,7 +98,9 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keyc
 	if e == nil {
 		return
 	}
-	e.holdToken(id, write)
+	if v, _, err := e.journal.Get(id, h.now()); err == nil && v.Status == approval.LoopRunning {
+		e.holdToken(ctx, id, write, v.ExpiresAt.Sub(h.now()))
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	e.mu.Lock()
 	if e.workers[id] != nil {
