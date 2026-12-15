@@ -66,7 +66,7 @@ func (j *Journal) WindowRetryChanges(id string, seq int64) <-chan struct{} {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if j.stopping || !j.healthy() || s == nil || s.Status != "pending" || j.window == nil || j.window.Sequence != seq {
+	if j.isStopping() || !j.healthy() || s == nil || s.Status != "pending" || j.window == nil || j.window.Sequence != seq {
 		return nil
 	}
 	return j.changed

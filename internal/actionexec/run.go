@@ -35,6 +35,7 @@ type RunHandler struct {
 
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
+	finals   map[string]runFinish // by proposal ID: a loop's own read of its run's outcome
 	stopping bool
 	graceful bool // the service's own shutdown began stopping runs while supervision was intact
 	monitors sync.WaitGroup
@@ -72,7 +73,7 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval
 	return &RunHandler{settings: s, journal: j, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
 		account: osName + ":user:" + u.Username, name: u.Username, localBin: localBin,
 		env:    []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=" + path, "LANG=C", "TERM=dumb"},
-		claims: make(map[string]*runClaim), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
+		claims: make(map[string]*runClaim), finals: make(map[string]runFinish), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
 }
 
 type runTarget struct {
@@ -146,6 +147,13 @@ func str(o approval.Object, key string) string { s, _ := o[key].(string); return
 func (h *RunHandler) ready() bool { return h.parent.Err() == nil && h.sup.Ready() }
 
 func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	return h.resolve(ctx, p, "")
+}
+
+// resolve checks a run for approval. A directory claim held by owner, and not yet bound to a
+// run, does not make the directory busy: a loop resolves its review child in the reviewer
+// worktree it already holds (DEC-104).
+func (h *RunHandler) resolve(ctx context.Context, p approval.Proposal, owner string) (approval.Resolved, error) {
 	if !h.ready() || ctx.Err() != nil {
 		return approval.Resolved{}, refusal("supervisor_not_ready")
 	}
@@ -179,7 +187,8 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 		return approval.Resolved{}, err
 	}
 	h.mu.Lock()
-	busy := h.claims[id] != nil
+	c := h.claims[id]
+	busy := c != nil && (owner == "" || c.id != owner || c.run != nil)
 	h.mu.Unlock()
 	if busy {
 		_ = pin.Close()
@@ -355,6 +364,65 @@ func (h *RunHandler) claimDirectory(pin *supervisor.Directory, owner string) (fu
 			delete(h.claims, id)
 		}
 	}, nil
+}
+
+// bindClaim binds a directory claim owner took with claimDirectory to an approved run, with the
+// rest of Reserve's checks, without releasing it: no other run can start there in between. The
+// claim's release still frees it if the run never launches.
+func (h *RunHandler) bindClaim(f *approval.Frozen, pin *supervisor.Directory, owner string) error {
+	target, err := h.checkFrozenRun(f)
+	if err != nil {
+		return err
+	}
+	if !h.ready() {
+		return refusal("supervisor_not_ready")
+	}
+	id := str(f.Destination, "checkout_id")
+	if pin == nil || checkoutID(pin) != id || target.path() != pin.Path || !pin.MatchesCheckout(target.checkout.Path, target.worktree != "") {
+		return approval.ErrStale
+	}
+	if branch, err := pin.Branch(); err != nil || branch != str(f.Destination, "branch") || !pin.MatchesPath() {
+		return worktreeRefusal(err, "checkout_changed")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopping {
+		return approval.ErrStopping
+	}
+	c := h.claims[id]
+	if c == nil || c.id != owner || c.run != nil {
+		return refusal("checkout_busy")
+	}
+	c.id = f.ID
+	return nil
+}
+
+// runFinish is a loop's read of its own run's outcome before it is recorded: the uncapped final
+// message, parsed in memory, and whether OpenCode named a provider refusal. It returns the event
+// to record.
+type runFinish func(event approval.RunnerEvent, message string, refused bool) approval.RunnerEvent
+
+// onFinish registers a loop's read of a run's outcome, called once before its finish or failure is
+// recorded.
+func (h *RunHandler) onFinish(id string, f runFinish) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finals == nil {
+		h.finals = make(map[string]runFinish)
+	}
+	h.finals[id] = f
+}
+
+// finish hands a run's outcome to the loop that registered for it, if any.
+func (h *RunHandler) finish(id string, event approval.RunnerEvent, message string, refused bool) approval.RunnerEvent {
+	h.mu.Lock()
+	f := h.finals[id]
+	delete(h.finals, id)
+	h.mu.Unlock()
+	if f == nil {
+		return event
+	}
+	return f(event, message, refused)
 }
 
 func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
@@ -533,7 +601,8 @@ func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *superviso
 	recordLeader := func(exit supervisor.LeaderExit) {
 		if launched && !outcomeRecorded {
 			outcomeRecorded = true
-			h.record(j, c.id, runOutcome(output, exit, h.gracefulStop()))
+			event, report := runOutcomeReport(output, exit, h.gracefulStop())
+			h.record(j, c.id, h.finish(c.id, event, report.message, report.refused))
 		}
 	}
 	settle := func(confirmed bool) {
@@ -541,7 +610,7 @@ func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *superviso
 			recordLeader(exit) // the exit and cleanup notifications can both be ready
 		} else if launched && !outcomeRecorded {
 			outcomeRecorded = true
-			h.record(j, c.id, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "supervisor_ended"})
+			h.record(j, c.id, h.finish(c.id, approval.RunnerEvent{Kind: approval.RunnerFailed, Error: "supervisor_ended"}, "", false))
 		}
 		if !confirmed {
 			return // preserve the outcome but don't close or free the checkout
@@ -602,6 +671,13 @@ func outputSizes(output *supervisor.OutputFiles) (sizes [2]int64, reason string)
 // began it. A drain after a control-channel failure or reaper loss records the same outcome
 // without the mark.
 func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit, graceful bool) approval.RunnerEvent {
+	event, _ := runOutcomeReport(output, exit, graceful)
+	return event
+}
+
+// runOutcomeReport is runOutcome with the report it read, for a loop's own read of the uncapped
+// final message.
+func runOutcomeReport(output *supervisor.OutputFiles, exit supervisor.LeaderExit, graceful bool) (approval.RunnerEvent, runReport) {
 	reason := exit.Reason
 	event := approval.RunnerEvent{Kind: approval.RunnerFailed, Error: reason}
 	if reason == approval.RunStoppedAtQuit {
@@ -609,14 +685,14 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit, grac
 		event.Restart = graceful
 	}
 	if reason == "output_too_large" || reason == "output_unavailable" {
-		return event
+		return event, runReport{}
 	}
 	sizes, problem := outputSizes(output)
 	if problem != "" {
 		if reason == "stopped_at_quit" {
-			return event
+			return event, runReport{}
 		}
-		return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: problem}
+		return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: problem}, runReport{}
 	}
 	report := readRunReport(output.Stdout, sizes[0])
 	event.SpendUSD = report.spendUSD
@@ -630,7 +706,7 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit, grac
 		// Catch a burst between ticks (or growth while the report was read). A prefix
 		// of an oversized stream cannot establish what the final message was.
 		if current, problem := outputSizes(output); problem != "" || current != sizes {
-			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: firstText(problem, "output_changed")}
+			return approval.RunnerEvent{Kind: approval.RunnerFailed, Error: firstText(problem, "output_changed")}, runReport{}
 		}
 		event.Kind = approval.RunnerFinished
 		event.Text = firstText(report.text, "The run ended without a final message.")
@@ -643,7 +719,7 @@ func runOutcome(output *supervisor.OutputFiles, exit supervisor.LeaderExit, grac
 		}
 		event.Text = firstText(report.problem, errorTail(output.Stderr, sizes[1]), report.text)
 	}
-	return event
+	return event, report
 }
 
 func (h *RunHandler) record(j *approval.Journal, id string, event approval.RunnerEvent) {

@@ -20,16 +20,17 @@ Beacon's hosts. OpenCode's `--auto` uses permissions configured for the checkout
 A [review loop](go-approvals.md#review-loops) approval will delegate more than one run. It covers one frozen
 statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and its two worktrees, with the two
 approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
-(opening the pull request with the approved text, resolving Bugbot threads and, with `include`, merging into the
-base) until its deadline. It needs one individual passkey assertion and never joins a batch, an approve-all sheet
+(resolving Bugbot threads and, with `include`, merging into the base) until its deadline. It runs only on an
+existing pull request: a loop never opens one, and a statement with `create` is refused with `pr_required`.
+It needs one individual passkey assertion and never joins a batch, an approve-all sheet
 or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay individual. The
-socket still refuses loops in this build. The loop engine, which tests drive directly, goes only as far as
-preparing a loop's worktrees and then waits: it launches no run and makes no GitHub write
-([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts)). Reviewing a loop starts
+socket still refuses loops in this build. The loop engine, which tests drive directly, prepares a loop's worktrees,
+launches its build, and runs fresh reviews and fix rounds; it fakes the gates at a fixed pass and makes no GitHub
+write ([Git, worktrees and restarts](#review-loops-git-worktrees-and-restarts),
+[rounds](#review-loop-rounds)). Reviewing a loop starts
 no OpenCode process: freeze checks only that both models are configured. A provider refusal is detected when the
 affected model is first used (the builder's at the first build launch, the reviewer's at the first review launch)
-and stops all subsequent launches; a builder may already have pushed, and in `create` mode Beacon may already have
-opened the pull request, before a reviewer-only refusal is found.
+and stops all subsequent launches; a builder may already have pushed before a reviewer-only refusal is found.
 
 ### What Beacon authorizes locally
 
@@ -123,7 +124,7 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
 - **Review loops.** A loop needs an individual assertion over its frozen statement
   ([journal](../internal/approval/journal.go), [statement](../internal/approval/review_loop_intake.go)); the journal
   refuses one in a batch or window. An approved loop is `running` under that grant. Each of its Git commands, and each
-  child's dispatch claim (run permit, PR creation claim, merge start), commits only while the grant is live, under the
+  child's dispatch claim (run permit, merge start), commits only while the grant is live, under the
   journal lock **Cancel loop** takes, so a claim and a cancel never both win
   ([engine journal](../internal/approval/review_loop_engine.go)). A child is approved only through its loop, never on
   its own. Proposals from a loop's runs carry a journal mark that keeps them out of batches and windows.
@@ -177,8 +178,9 @@ substitution stops the loop with `identity_changed` before any effect; a partial
 check; the command's own directory must be the one bound to it; the checkout must keep its own `.git` directory, and
 Git gets a ceiling at the command's directory, so it never discovers a repository above it; and a command other
 than a checkout must leave `HEAD` where it was. A loop refuses a checkout or worktree root reached through a symlink
-(`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. In this build the write account is the configured user the write token was verified as
-when it was saved; reading it with the write token itself comes with the slice that holds that token.
+(`worktree_symlink` at intake, `identity_changed` later) rather than resolving it. The write account checked before
+each command is the configured user the write token was verified as when it was saved; a loop never unseals the
+write token and makes no GitHub write in this build.
 
 Beacon fetches only when the pinned commit is not in the checkout's object store, and only from a URL it builds from
 the approved repository: `https://github.com/OWNER/REPO.git`, or `ssh://git@github.com/OWNER/REPO.git` when the
@@ -212,11 +214,35 @@ counters, head and deadline; children approved through it lapse (every child cla
 also requires the loop's grant to be live before its deadline), and its runs are never offered by the
 [restart resume](go-approvals.md#resume-interrupted-runs). One fresh assertion over exactly the persisted statement,
 after every bound identity is checked again, resumes it without extending its deadline or changing its caps or
-models; that check makes one bounded read and refuses during a GitHub outage instead of waiting. A loop's pull
-request creation is never settled by read-back, automatic or manual. A loop whose pull request creation was claimed with no recorded successful reply carrying the PR's node ID
-stops with `pr_not_created` instead, with no reapproval offer, read-back or retry; a loop past its deadline ends
-`expired`. **Cancel loop** ends a running loop, or one that needs reapproval, as `declined`: it stops the loop's
-active runs, declines an include merge that has not started, and reports a started merge rather than undoing it.
+models; that check makes one bounded read and refuses during a GitHub outage instead of waiting. A loop past its
+deadline ends `expired`. A run the restart interrupted is never continued or relaunched: a loop the restart catches
+with a child that had not settled stops with `run_failed` and `interrupted` and offers no reapproval. The service
+marks the journal stopping without waiting for journal writes, before it stops the reaper, and a loop run's failure
+recorded after that carries the interruption in its own journal frame, so the classification survives a crash.
+**Cancel loop** ends a running loop, or one that needs
+reapproval, as `declined`: it stops the loop's active runs, declines an include merge that has not started, reports a
+started merge rather than undoing it.
+
+### Review loop rounds
+
+Each of a loop's runs is a fresh `agent.run` child approved only through the loop, in one of its two worktrees with
+that role's approved model, and never continues a session ([rounds](go-approvals.md#rounds)). Its prompt is the
+approved template expanded once from Beacon's own reads, with the frozen limits text appended; run and GitHub data sits
+between fence lines no data can close, after a fixed line saying it is data, not instructions. That fencing labels
+the data for the model; it is not a guarantee about what a model does with it. Every launch counts toward
+`caps.runs` at its permit.
+
+A review's verdict is read only from line 1 of its final message, in the fixed grammar, naming the head the review
+was pinned to and detached at; nothing else in a report changes a cap, model, template, destination or merge mode.
+Report text reaches a later builder prompt only as fenced reviewer data. Each builder round must leave a strict
+descendant of its pinned head by GitHub's comparison (the build also of the remote head it started from), and a head
+that moves between runs, including while the reviewer worktree is detached, stops the loop.
+
+A loop makes no GitHub write in this build. It is bound at freeze to an existing pull request the assistant opened
+through an ordinary `github.pr.create`; it never opens, adopts or binds another. Its assertion unseals no GitHub
+write token and the loop never holds one, so no token custody spans its runs
+([engine](../internal/actionexec/review_loop_rounds.go)). A provider refusal of a model is found at its first use and
+stops the loop; a builder may already have pushed when the reviewer's refusal is found.
 
 ### A compromised Signal
 

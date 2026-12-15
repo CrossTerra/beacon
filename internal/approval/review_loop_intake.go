@@ -22,6 +22,9 @@ const (
 	ReviewLoopModelUnavailable = "model_unavailable"
 	// ReviewLoopPRDraft refuses a draft pull request at intake or freeze.
 	ReviewLoopPRDraft = "pr_draft"
+	// ReviewLoopPRRequired refuses a statement with create: this build runs a loop only on an
+	// existing pull request, which the assistant opens first with github.pr.create.
+	ReviewLoopPRRequired = "pr_required"
 )
 
 var reviewLoopDefaults = map[string]any{"fix_nits": "first_round", "bugbot_wait_minutes": int64(15)}
@@ -187,6 +190,9 @@ func CheckReviewLoopIntake(params Object, at time.Time) error {
 	if err := CheckReviewLoopStatement(params); err != nil {
 		return err
 	}
+	if _, create := params["create"]; create {
+		return ReviewLoopCreateRefusal()
+	}
 	if !ReviewModelsIndependent(ReviewLoopModel(params, "builder"), ReviewLoopModel(params, "reviewer")) {
 		return Refusal{Code: ReviewNotIndependent}
 	}
@@ -195,6 +201,12 @@ func CheckReviewLoopIntake(params Object, at time.Time) error {
 		return Invalid("/params/deadline")
 	}
 	return nil
+}
+
+// ReviewLoopCreateRefusal refuses a loop that would open its own pull request. The statement's
+// create shape stays in the published contract; this build makes no GitHub write for a loop.
+func ReviewLoopCreateRefusal() error {
+	return Refusal{Code: ReviewLoopPRRequired, Detail: "Open the pull request first with github.pr.create, then start the loop on it with pr."}
 }
 
 // checkReviewLoopRequest is the parameter check for a proposer's request and for a stored

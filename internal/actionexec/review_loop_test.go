@@ -3,11 +3,11 @@ package actionexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 const (
@@ -43,7 +44,17 @@ type loopFixture struct {
 	repoNode string
 	prNode   string
 	prState  string
+	merged   bool
+	base     string // the pull request's base ref
 	userID   int64
+	// The fake GitHub's branch tip, which the pull request's head follows.
+	remote string
+	// onRead sees each GitHub read before it is answered.
+	onRead func(*http.Request)
+	// opencode answers each launched run; nil is the default builder and reviewer.
+	opencode func(approval.View) fakeRun
+	launched []approval.View
+	unsealed int // write token unseals
 }
 
 func newLoopFixture(t *testing.T) *loopFixture {
@@ -58,7 +69,7 @@ func newLoopFixture(t *testing.T) *loopFixture {
 		t.Skip("no vetted git for the worktree fixtures")
 	}
 	f := &loopFixture{t: t, root: filepath.Join(dir, "root"), checkout: filepath.Join(dir, "checkout"), now: loopT0, home: dir, gitPath: git,
-		repoNode: "R_kgDOFixture01", prNode: "PR_kwDOFixture42", prState: "open", userID: 123,
+		repoNode: "R_kgDOFixture01", prNode: "PR_kwDOFixture42", prState: "open", base: "main", userID: 123,
 		routines: map[string]string{
 			BuilderLimitsRoutine: "# Builder limits\n\n```markdown\nStay within the brief.\n```\n",
 			ReviewLimitsRoutine:  "# Review limits\n\n```markdown\nReview only the named head.\n```\n",
@@ -78,15 +89,22 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	runGit(f.checkout, "worktree", "add", "--detach", filepath.Join(f.root, "loop-reviewer"))
 	f.runs = &RunHandler{settings: RunSettings{Opencode: fixtureOpenCode(t), Git: git, Models: []string{loopBuilderModel, loopReviewerModel, loopOtherModel, "anthropic/claude-opus"},
 		Checkouts: []Checkout{{Name: "beacon", Path: f.checkout, Worktrees: f.root}, {Name: "no-root", Path: f.checkout}}},
-		claims: map[string]*runClaim{}}
+		claims: map[string]*runClaim{}, sup: &supervisor.Supervisor{}, parent: t.Context(), account: "linux:user:fixture", name: "fixture", now: f.clock}
 	settings := Settings{GitHub: &GitHubSettings{Origin: "https://api.github.com", UserID: 123, PRCreateRepositories: []string{"Acme/Created"}}}
 	p, err := New(settings, t.TempDir(), f.clock, func([]string) http.RoundTripper { return tripFunc(f.github) })
 	checkWorktreeFixture(t, err)
 	p.github.read = func() (keychain.Secret, error) { return secret("fixture-read"), nil }
+	p.github.write = func([]byte) (keychain.Secret, error) {
+		f.mu.Lock()
+		f.unsealed++
+		f.mu.Unlock()
+		return secret("fixture-sealed"), nil
+	}
 	f.h, err = NewReviewLoopHandler(f.runs, p, f.routine, f.clock)
 	checkWorktreeFixture(t, err)
 	f.git = &execGit{t: t, path: git, home: dir}
 	f.h.intakeGit = f.git
+	f.remote = f.gitOut(f.checkout, "rev-parse", "HEAD")
 	return f
 }
 
@@ -120,28 +138,67 @@ func (f *loopFixture) routine(_ context.Context, name string) (string, error) {
 	return text, nil
 }
 
+// github is the fake GitHub: GETs with the read token only. A loop makes no GitHub write, and any
+// write or other token fails the test.
 func (f *loopFixture) github(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-read" {
-		f.writes = append(f.writes, r.Method+" "+r.URL.EscapedPath())
-		f.t.Errorf("unexpected %s with %q", r.Method, r.Header.Get("Authorization"))
+	auth := r.Header.Get("Authorization")
+	path := r.URL.EscapedPath()
+	if r.Method != http.MethodGet || auth != "Bearer fixture-read" {
+		f.writes = append(f.writes, r.Method+" "+path)
+		f.mu.Unlock()
+		f.t.Errorf("unexpected %s %s with %q", r.Method, path, auth)
+		return jsonReply(403, nil), nil
 	}
-	f.reads = append(f.reads, r.URL.EscapedPath())
-	repo := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
-	switch r.URL.EscapedPath() {
-	case "/user":
+	f.reads = append(f.reads, path)
+	onRead := f.onRead
+	f.mu.Unlock()
+	if onRead != nil {
+		onRead(r)
+	}
+	f.mu.Lock()
+	remote, base := f.remote, f.base
+	f.mu.Unlock()
+	project := approval.Object{"id": int64(456), "node_id": f.repoNode, "full_name": "Acme/Project"}
+	repo := approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}
+	switch {
+	case path == "/user":
 		return jsonReply(200, githubUser{ID: f.userID, Type: "User", Login: "fixture-writer"}), nil
-	case "/repos/acme/project":
+	case path == "/repos/acme/project":
+		return jsonReply(200, project), nil
+	case path == "/repos/acme/created":
 		return jsonReply(200, repo), nil
-	case "/repos/acme/created":
-		return jsonReply(200, approval.Object{"id": int64(789), "node_id": "R_kgDOCreated", "full_name": "Acme/Created"}), nil
-	case "/repos/acme/project/pulls/42":
-		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "draft": f.draft,
-			"title": "Fixture title", "base": approval.Object{"ref": "main", "repo": repo}, "head": approval.Object{"ref": "feature/loop", "repo": repo}}), nil
+	case path == "/repos/acme/project/pulls/42":
+		return jsonReply(200, approval.Object{"number": int64(42), "node_id": f.prNode, "state": f.prState, "merged": f.merged, "draft": f.draft,
+			"title": "Fixture title", "base": approval.Object{"ref": base, "repo": project},
+			"head": approval.Object{"ref": "feature/loop", "sha": remote, "repo": project}}), nil
+	case strings.HasPrefix(path, "/repos/acme/project/compare/"):
+		base, head, _ := strings.Cut(path[strings.LastIndex(path, "/")+1:], "...")
+		return f.compare(base, head), nil
 	}
-	f.t.Errorf("unexpected read %s", r.URL.EscapedPath())
+	f.t.Errorf("unexpected read %s", path)
 	return jsonReply(404, nil), nil
+}
+
+func (f *loopFixture) initial() string {
+	return f.gitOut(f.checkout, "rev-list", "--max-parents=0", "HEAD")
+}
+
+// compare answers GitHub's comparison from the fixture's own commits.
+func (f *loopFixture) compare(base, head string) *http.Response {
+	cmd := exec.CommandContext(f.t.Context(), f.gitPath, "rev-list", "--left-right", "--count", base+"..."+head)
+	cmd.Dir = f.checkout
+	cmd.Env = []string{"HOME=" + f.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	out, err := cmd.Output()
+	if err != nil {
+		return jsonReply(404, nil)
+	}
+	var behind, ahead int64
+	if _, err := fmt.Sscan(string(out), &behind, &ahead); err != nil {
+		return jsonReply(500, nil)
+	}
+	status := map[[2]bool]string{{false, false}: "identical", {true, false}: "ahead", {false, true}: "behind", {true, true}: "diverged"}[[2]bool{ahead > 0, behind > 0}]
+	return jsonReply(200, approval.Object{"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead, "files": []any{}})
 }
 
 func loopStatement() approval.Object {
@@ -214,13 +271,12 @@ func TestReviewLoopResolveBindsIdentities(t *testing.T) {
 		o["create"] = approval.Object{"title": "Add it", "body": ""}
 		o["merge"] = approval.Object{"mode": "off"}
 	})
-	resolved, err = f.h.Resolve(t.Context(), created)
-	checkWorktreeFixture(t, err)
-	if resolved.Destination["pr_node"] != nil || resolved.Destination["repository_node"] != "R_kgDOCreated" {
-		t.Fatalf("create binding: %+v", resolved.Destination)
+	reads := len(f.reads)
+	if _, err := f.h.Resolve(t.Context(), created); refusalCode(err) != approval.ReviewLoopPRRequired {
+		t.Fatalf("freeze of a create statement: %v", err)
 	}
-	if slices.Contains(f.reads, "/repos/acme/created/pulls") {
-		t.Fatal("freeze looked for a PR to adopt")
+	if len(f.reads) != reads {
+		t.Fatal("freeze read GitHub for a create statement")
 	}
 }
 
@@ -253,7 +309,7 @@ func TestReviewLoopFreezeRefusalCodes(t *testing.T) {
 		}},
 		{"worktree missing", "worktree_missing", nil, func(o approval.Object) { delete(o["builder"].(approval.Object), "create_at") }},
 		{"draft PR", approval.ReviewLoopPRDraft, func(f *loopFixture) { f.draft = true }, nil},
-		{"repository not configured", "repository_not_configured", nil, func(o approval.Object) {
+		{"create", approval.ReviewLoopPRRequired, nil, func(o approval.Object) {
 			delete(o, "pr")
 			o["create"] = approval.Object{"title": "Add it", "body": ""}
 		}},

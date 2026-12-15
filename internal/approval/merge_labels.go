@@ -207,7 +207,7 @@ type MergeLabelCandidate struct {
 func (j *Journal) MergeLabelCandidates(at time.Time) []MergeLabelCandidate {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.failed || j.stopping {
+	if j.failed || j.isStopping() {
 		return nil
 	}
 	var out []MergeLabelCandidate

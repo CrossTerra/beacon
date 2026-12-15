@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
 // The review loop engine (phase 17). The journal is the state machine: each transition is a
-// frame committed before its effect. This build advances a loop through prepare, which creates
-// and checks its worktrees, and then holds it in LoopWaitingBuild. It launches no run and makes
-// no GitHub write.
+// frame committed before its effect. A loop advances through prepare, which creates and checks its
+// worktrees, then its rounds (review_loop_rounds.go). Gates are faked at a fixed pass in this
+// build, which makes no GitHub write: an include loop holds once its head is approved.
 
 // loopIdentity is what the GitHub identities a loop statement binds read now.
 type loopIdentity struct {
@@ -25,6 +26,7 @@ type loopIdentity struct {
 	writeAccount int64
 	repoNode     string
 	prNode       string // empty when the statement has no PR yet
+	head         string // the pull request's head SHA, read with the identities
 }
 
 // loopStop is a fixed stop reason, with Beacon's code only for run_failed.
@@ -51,6 +53,10 @@ type loopEngine struct {
 	configured func() (origin string, writeAccount int64) // the GitHub binding the settings hold now
 	wait       func(context.Context, time.Duration) bool
 	stopRun    func(id string) error
+	launch     func(context.Context, approval.View) error // launches a started run child
+	// gates is the gate read before a gate verdict is accepted; nil is the fixed pass this build
+	// fakes.
+	gates func(ctx context.Context, head string) (loopStop, error)
 
 	mu      sync.Mutex
 	workers map[string]context.CancelFunc
@@ -76,6 +82,7 @@ func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
 				return true
 			}
 		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}}
+	h.loop.launch = func(ctx context.Context, v approval.View) error { return h.runs.Run(ctx, j, v, keychain.Secret{}) }
 	h.intakeGit = git // the read-only partial-clone check is the only Git intake runs
 	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
 }
@@ -104,6 +111,8 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string) {
 			e.mu.Unlock()
 			cancel()
 		}()
+		// Advance ends the loop on every error it can record; one it returns means the journal
+		// failed, and only a restart, which stops the loop, can follow.
 		_ = h.Advance(ctx, id)
 	}()
 }
@@ -149,12 +158,17 @@ type loopRun struct {
 	f        *approval.Frozen
 	state    *approval.LoopState
 	checkout Checkout
-	creating string // the role whose worktree this advance is creating, before its identity is recorded
-	reserved string // the identity of the directory reserved for that worktree
+	creating string       // the role whose worktree this advance is creating, before its identity is recorded
+	reserved string       // the identity of the directory reserved for that worktree
+	seen     loopIdentity // the GitHub identities and PR head the latest check read
+	pin      string       // while set, every identity check also requires the PR head to be it
 }
 
-// Advance takes a running loop as far as this build goes: prepare, then the waiting state. A
-// stop is recorded with its fixed reason. It returns nil when the loop is no longer live.
+// Advance takes a running loop as far as it goes: prepare, then its rounds until it ends, holds
+// or pauses on an unavailable read. A stop is recorded with its fixed reason, and any other engine
+// error ends the loop with run_failed and the code engine_error, so no error leaves it running
+// without progress. It returns nil when the loop is no longer live, and an error only when the
+// journal could not record the end; a journal that fails needs a restart, which stops the loop.
 func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	e := h.loop
 	if e == nil {
@@ -167,17 +181,32 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
 		return nil
 	}
+	// A loop works only on the existing pull request bound at freeze: a statement recorded before
+	// loops stopped opening their own stops before any dispatch.
+	if _, bound := v.Frozen.Params["pr"].(int64); !bound {
+		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "pr_not_created"})
+	}
+	// Everything the advance does in flight ends at the grant's deadline as well as at cancellation.
+	ctx, cancel := context.WithTimeout(ctx, v.ExpiresAt.Sub(h.now()))
+	defer cancel()
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
 	if err != nil || target.checkout.Worktrees == "" {
 		return h.stop(id, v.Frozen.Version, v.LoopState, loopStop{reason: "worktree_failed"})
 	}
 	r := &loopRun{h: h, e: e, id: id, grant: v.Frozen.Version, f: v.Frozen, state: v.LoopState, checkout: target.checkout}
 	stop, err := r.prepare(ctx)
+	if !stop.stopped() && err == nil {
+		stop, err = r.rounds(ctx)
+	}
 	switch {
-	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled):
+	case errors.Is(err, errLoopGone), errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, approval.ErrStopping):
 		return nil
 	case err != nil:
-		return err
+		if end := h.stop(id, r.grant, r.state, loopStop{reason: "run_failed", code: "engine_error"}); end != nil {
+			return errors.Join(err, end)
+		}
+		return nil
 	case stop.stopped():
 		return h.stop(id, r.grant, r.state, stop)
 	}
@@ -192,6 +221,26 @@ func (h *ReviewLoopHandler) stop(id string, grant int64, state *approval.LoopSta
 	return err
 }
 
+// claimStop maps a refused directory claim on the reviewer worktree to the loop's stop: a pin
+// that no longer matches its path is a changed identity, and a claim another run or loop holds is
+// a run failure with the code checkout_busy, as a refused launch is. A shutdown ends the advance.
+func claimStop(err error) (loopStop, error) {
+	if errors.Is(err, approval.ErrStopping) {
+		return loopStop{}, errLoopGone
+	}
+	var refused approval.Refusal
+	if !errors.As(err, &refused) {
+		return loopStop{}, err
+	}
+	switch refused.Code {
+	case "checkout_changed":
+		return loopStop{reason: "identity_changed"}, nil
+	case "checkout_busy":
+		return loopStop{reason: "run_failed", code: "checkout_busy"}, nil
+	}
+	return loopStop{reason: "worktree_failed"}, nil
+}
+
 func journalGone(err error) error {
 	if errors.Is(err, approval.ErrTransition) || errors.Is(err, approval.ErrStopping) {
 		return errLoopGone
@@ -200,8 +249,8 @@ func journalGone(err error) error {
 }
 
 // prepare records the phase, creates each worktree the statement asks for and verifies the
-// existing ones, then holds. A resumed advance continues from the recorded state and never adopts
-// a worktree it did not record as created.
+// existing ones. A resumed advance continues from the recorded state and never adopts a worktree
+// it did not record as created.
 func (r *loopRun) prepare(ctx context.Context) (loopStop, error) {
 	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
 		return stop, err
@@ -220,10 +269,7 @@ func (r *loopRun) prepare(ctx context.Context) (loopStop, error) {
 			return stop, err
 		}
 	}
-	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
-		return stop, err
-	}
-	return loopStop{}, journalGone(r.e.journal.HoldLoop(r.id, r.grant, approval.LoopWaitingBuild, r.h.now()))
+	return r.checkIdentities(ctx)
 }
 
 func (r *loopRun) worktreePath(name string) string {
@@ -491,8 +537,13 @@ func (r *loopRun) expected(dir *supervisor.Directory) string {
 // each worktree by directory identity, and the GitHub API origin, both accounts, the repository
 // and the PR by node ID. A substitution stops the loop with identity_changed before any effect.
 func (r *loopRun) checkIdentities(ctx context.Context) (loopStop, error) {
-	if stop, err := r.h.checkGitHub(ctx, r.e, r.f, r.state, true); stop.stopped() || err != nil {
+	seen, stop, err := r.h.checkGitHub(ctx, r.e, r.f, r.state, true)
+	if stop.stopped() || err != nil {
 		return stop, err
+	}
+	r.seen = seen
+	if r.pin != "" && seen.head != r.pin {
+		return loopStop{reason: "head_moved_externally"}, nil
 	}
 	return r.checkDirectories(), nil
 }
@@ -557,20 +608,16 @@ func (r *loopRun) checkDirectories() loopStop {
 // checkGitHub reads the GitHub identities with the read token and compares them with the frozen
 // binding. A definite difference stops the loop; an unavailable read waits and reads again until
 // the deadline.
-func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState, retry bool) (loopStop, error) {
+func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState, retry bool) (loopIdentity, loopStop, error) {
 	params := approval.CloneParams(f.Params)
-	_, create := params["create"]
 	wantPR, _ := f.Destination["pr_node"].(string)
-	if create && state.PRNode != "" {
-		params["pr"], wantPR = state.PR, state.PRNode
-	}
 	deadline, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(f.Params["deadline"]))
 	read, _ := f.Destination["read_account"].(int64)
 	write, _ := f.Destination["write_account"].(int64)
 	repo, _ := f.Destination["repository_node"].(string)
 	// Another API origin or write account in the settings is a substitution before any read.
 	if origin, account := e.configured(); origin != f.Origin || account != write {
-		return loopStop{reason: "identity_changed"}, nil
+		return loopIdentity{}, loopStop{reason: "identity_changed"}, nil
 	}
 	for {
 		got, err := e.identities(ctx, params)
@@ -578,26 +625,30 @@ func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *a
 		if errors.As(err, &refused) {
 			switch refused.Code {
 			case "not_open":
-				return loopStop{reason: "pr_closed"}, nil
+				return loopIdentity{}, loopStop{reason: "pr_closed"}, nil
+			case "pr_merged":
+				return loopIdentity{}, loopStop{reason: "pr_merged_elsewhere"}, nil
 			case approval.ReviewLoopPRDraft:
-				return loopStop{reason: "pr_draft"}, nil
+				return loopIdentity{}, loopStop{reason: "pr_draft"}, nil
 			case "base_changed":
-				return loopStop{reason: "base_changed"}, nil
+				return loopIdentity{}, loopStop{reason: "base_changed"}, nil
+			case approval.ReviewLoopPRRequired:
+				return loopIdentity{}, loopStop{reason: "pr_not_created"}, nil
 			case "pr_missing", "branch_mismatch", "account_mismatch", "not_a_user":
-				return loopStop{reason: "identity_changed"}, nil
+				return loopIdentity{}, loopStop{reason: "identity_changed"}, nil
 			}
 		}
 		if err == nil {
 			if got.origin != f.Origin || got.readAccount != read || got.writeAccount != write || got.repoNode != repo || got.prNode != wantPR {
-				return loopStop{reason: "identity_changed"}, nil
+				return loopIdentity{}, loopStop{reason: "identity_changed"}, nil
 			}
-			return loopStop{}, nil
+			return got, loopStop{}, nil
 		}
 		if ctx.Err() != nil {
-			return loopStop{}, ctx.Err()
+			return loopIdentity{}, loopStop{}, ctx.Err()
 		}
 		if !retry || !h.now().Add(loopReadRetry).Before(deadline) || !e.wait(ctx, loopReadRetry) {
-			return loopStop{}, errLoopPaused
+			return loopIdentity{}, loopStop{}, errLoopPaused
 		}
 	}
 }
@@ -634,7 +685,8 @@ func (r *loopRun) detachReviewer(ctx context.Context, head string) (*reviewerHol
 	}
 	release, err := r.h.runs.claimDirectory(pin, r.id)
 	if err != nil {
-		return nil, loopStop{}, err
+		stop, err := claimStop(err)
+		return nil, stop, err
 	}
 	held := false
 	defer func() {

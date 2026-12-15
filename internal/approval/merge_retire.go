@@ -19,7 +19,7 @@ func (j *Journal) RetirePendingMerges(repo string, number int64, terminal string
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.healthy() || j.stopping {
+	if !j.healthy() || j.isStopping() {
 		return ErrJournalUnhealthy
 	}
 	recordedAt := at.UnixMilli()

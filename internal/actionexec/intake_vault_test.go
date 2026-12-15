@@ -88,7 +88,7 @@ func TestIntakeVaultDeadlineForEveryIntake(t *testing.T) {
 		{"review loop", func(t *testing.T, returnVault chan struct{}) (*budget, func(context.Context) error) {
 			f := testPR(t)
 			f.h.read = stuck(returnVault)
-			g := &reviewLoopGitHub{h: &mergeHandler{provider: f.h.provider}, repos: map[string]bool{}, reads: newBudget(120, 2)}
+			g := &reviewLoopGitHub{h: &mergeHandler{provider: f.h.provider}, reads: newBudget(120, 2)}
 			params := approval.Object{"repo": "acme/project", "number": int64(1), "base": "main", "branch": "topic"}
 			return g.reads, func(ctx context.Context) error { return g.intake(ctx, params) }
 		}},

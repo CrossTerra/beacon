@@ -243,7 +243,7 @@ func TestReviewLoopReviewPage(t *testing.T) {
 		t.Fatal("an approved loop started as an ordinary action")
 	}
 	page = html.UnescapeString(get("/p/" + loop.ID))
-	if !strings.Contains(page, "launches no run and makes no GitHub write") || !strings.Contains(page, "Cancel loop") ||
+	if !strings.Contains(page, "it makes no GitHub write and no merge") || !strings.Contains(page, "Cancel loop") ||
 		strings.Contains(page, `name="builder_model"`) {
 		t.Fatal("the running loop's page does not say what this build does")
 	}
@@ -257,13 +257,10 @@ func TestReviewLoopReviewPage(t *testing.T) {
 // and its page once approved, for the light and dark browser fixture.
 func loopAppearance() (ceremonyPage, detail, detail) {
 	r := loopRequestFixture()
-	r.Params["create"] = approval.Object{"title": "Add the export check", "body": "Implements the brief.\n\n- Adds the check\n- No deploy"}
-	delete(r.Params, "pr")
 	p := approval.Proposal{Request: r, ID: "apr_01m0000000e008000000000009", Salt: strings.Repeat("1", 32), Status: "pending", Version: 1,
 		ProposedAt: start, ExpiresAt: start.Add(12 * time.Hour)}
 	p.Params = approval.NormalizeReviewLoopParams(r.Params, start)
 	resolved := loopResolved(p)
-	resolved.Destination["pr_node"] = nil
 	f, err := resolved.FreezeLoop(p, loopEdited, "")
 	if err != nil {
 		panic(err)
