@@ -122,7 +122,7 @@ func (j *Journal) AddHubSpotDraft(r Request, peer PeerLabel, at time.Time, place
 func (j *Journal) ReserveHubSpotDraft(f Frozen, at time.Time, limit int) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping || limit < 1 || limit > MaxHubSpotDraftsPerHour {
+	if j.isStopping() || limit < 1 || limit > MaxHubSpotDraftsPerHour {
 		return ErrTransition
 	}
 	if err := j.require(f.ID, "pending", at); err != nil {
@@ -171,7 +171,7 @@ func (j *Journal) ClaimHubSpotPatch(id string, patch HubSpotPatch, at time.Time)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if j.stopping || !j.healthy() || s == nil || s.Type != HubSpotDraft || s.Status != "started" || !s.dispatched ||
+	if j.isStopping() || !j.healthy() || s == nil || s.Type != HubSpotDraft || s.Status != "started" || !s.dispatched ||
 		s.HubSpotPatch != (HubSpotPatch{}) || !patch.valid(s) {
 		return ErrTransition
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -360,8 +359,8 @@ func TestReviewLoopCaps(t *testing.T) {
 	t.Run("only agent.run launches count", func(t *testing.T) {
 		f := newLoopFixture(t)
 		j := f.enable()
-		v := f.loop(j, createMode)
-		if v.LoopState.Outcome != "approved" || v.LoopState.Runs != 2 || len(v.LoopState.Children) != 3 {
+		v := f.loop(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
+		if v.LoopState.Outcome != "approved" || v.LoopState.Runs != 2 || len(v.LoopState.Children) != 2 {
 			t.Fatalf("loop %+v", v.LoopState)
 		}
 	})
@@ -461,9 +460,6 @@ func loopStopCases() []loopStopCase {
 		}},
 		{name: "converted to draft", reason: "pr_draft", setup: func(f *loopFixture, _ *approval.Journal) {
 			f.script(func(int) fakeRun { f.draft = true; return f.pushed() }, nil)
-		}},
-		{name: "pull request not created", reason: "pr_not_created", change: createMode, setup: func(f *loopFixture, _ *approval.Journal) {
-			f.post = func(*http.Request) (*http.Response, error) { return jsonReply(422, nil), nil }
 		}},
 		{name: "base ref changed", reason: "base_changed", setup: func(f *loopFixture, _ *approval.Journal) {
 			f.script(func(int) fakeRun { f.base = "develop"; return f.pushed() }, nil)
@@ -587,15 +583,6 @@ func TestReviewLoopModelRefusedAtFirstUse(t *testing.T) {
 			t.Fatalf("loop %+v", v.LoopState)
 		}
 	})
-	t.Run("reviewer after the pull request was opened", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		f.script(nil, func(int, string) fakeRun { return refused })
-		v := f.loop(j, createMode)
-		if v.LoopState.Reason != "model_unavailable" || len(f.launched) != 2 || v.LoopState.PRNode != "PR_kwDOCreated07" || len(f.writes) != 1 {
-			t.Fatalf("loop %+v, writes %v", v.LoopState, f.writes)
-		}
-	})
 	t.Run("a later refusal is a run failure", func(t *testing.T) {
 		f := newLoopFixture(t)
 		j := f.enable()
@@ -669,7 +656,7 @@ func TestReviewLoopReportCannotSteer(t *testing.T) {
 }
 
 // The loop's children stay in its statement: runs only in its checkout's two worktrees with each
-// role's approved model, and only its own PR creation with the frozen text, never a draft.
+// role's approved model. It makes no other child and no GitHub write.
 func TestReviewLoopChildrenStayInStatement(t *testing.T) {
 	f := newLoopFixture(t)
 	j := f.enable()
@@ -679,7 +666,7 @@ func TestReviewLoopChildrenStayInStatement(t *testing.T) {
 		}
 		return fakeRun{message: "APPROVE " + head}
 	})
-	v := f.loop(j, createMode)
+	v := f.loop(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
 	for _, id := range v.LoopState.Children {
 		c := f.view(j, id)
 		if c.Loop != v.ID || c.Agent != approval.LoopAgent || c.Peer != (approval.PeerLabel{}) || c.LoopGrant != v.Frozen.Version {
@@ -691,16 +678,11 @@ func TestReviewLoopChildrenStayInStatement(t *testing.T) {
 			if role == "" || c.Params["checkout"] != "beacon" || c.Params["model"] != approval.ReviewLoopModel(v.Frozen.Params, role) {
 				t.Fatalf("run child %v", c.Params)
 			}
-		case approval.PRCreate:
-			if c.Params["repo"] != "Acme/Created" || c.Params["head"] != "feature/loop" || c.Params["base"] != "main" || c.Params["title"] != "Add it" ||
-				c.Params["body"] != "" || c.Params["draft"] != false || c.Status != "executed" {
-				t.Fatalf("PR child %v %s", c.Params, c.Status)
-			}
 		default:
 			t.Fatalf("child type %s", c.Type)
 		}
 	}
-	if v.LoopState.Outcome != "approved" || v.LoopState.PR != 7 || !slices.Equal(f.writes, []string{"POST /repos/acme/created/pulls"}) {
+	if v.LoopState.Outcome != "approved" || len(f.writes) != 0 || f.unsealed != 0 {
 		t.Fatalf("loop %+v writes %v", v.LoopState, f.writes)
 	}
 }
@@ -744,90 +726,6 @@ func TestReviewLoopCancelStopsTheActiveRun(t *testing.T) {
 	v := f.view(j, id)
 	if v.LoopState.Outcome != "declined" || !slices.Equal(stopped, v.LoopState.Children) || len(f.launched) != 1 {
 		t.Fatalf("loop %+v, stopped %v", v.LoopState, stopped)
-	}
-	f.h.loop.mu.Lock()
-	_, held := f.h.loop.tokens[id]
-	f.h.loop.mu.Unlock()
-	if held {
-		t.Fatal("a cancelled loop kept its write token")
-	}
-}
-
-// The loop never adopts a pull request: one that exists before the create, or appears at the final
-// reads, and a 422, an error or a lost reply with a matching one present, stop the loop with
-// pr_not_created, with no read-back or recovery read after the POST.
-func TestReviewLoopNeverAdoptsPR(t *testing.T) {
-	appear := func(f *loopFixture) {
-		f.mu.Lock()
-		f.created = &loopCreatedPR{number: 7, node: "PR_kwDOCreated07"}
-		f.mu.Unlock()
-	}
-	for _, tc := range []struct {
-		name  string
-		setup func(*loopFixture)
-		post  bool
-	}{
-		{"open before the create", func(f *loopFixture) {
-			f.script(func(int) fakeRun { r := f.pushed(); appear(f); return r }, nil)
-		}, false},
-		{"appears at the final reads", func(f *loopFixture) {
-			f.onRead = func(r *http.Request) {
-				if r.Header.Get("Authorization") == "Bearer fixture-sealed" && r.URL.Path == "/user" {
-					appear(f)
-				}
-			}
-		}, false},
-		{"422 with a matching PR", func(f *loopFixture) {
-			f.post = func(*http.Request) (*http.Response, error) { appear(f); return jsonReply(422, nil), nil }
-		}, true},
-		{"error with a matching PR", func(f *loopFixture) {
-			f.post = func(*http.Request) (*http.Response, error) { appear(f); return jsonReply(502, nil), nil }
-		}, true},
-		{"lost reply with a matching PR", func(f *loopFixture) {
-			f.post = func(*http.Request) (*http.Response, error) { appear(f); return nil, errors.New("connection reset") }
-		}, true},
-		{"201 without a node ID", func(f *loopFixture) {
-			f.post = func(r *http.Request) (*http.Response, error) {
-				appear(f)
-				pr := f.createdPR(&loopCreatedPR{number: 7}, f.remote)
-				delete(pr, "node_id")
-				return jsonReply(201, pr), nil
-			}
-		}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newLoopFixture(t)
-			j := f.enable()
-			tc.setup(f)
-			loop, _ := f.approve(j, createMode)
-			posted := -1
-			if post := f.post; post != nil {
-				f.post = func(r *http.Request) (*http.Response, error) {
-					f.mu.Lock()
-					posted = len(f.reads)
-					f.mu.Unlock()
-					return post(r)
-				}
-			}
-			f.advance(loop.ID)
-			v := f.view(j, loop.ID)
-			if v.LoopState.Reason != "pr_not_created" || v.LoopState.PRNode != "" || v.LoopState.PR != 0 || (len(f.writes) == 1) != tc.post {
-				t.Fatalf("loop %+v, writes %v", v.LoopState, f.writes)
-			}
-			if !tc.post {
-				return
-			}
-			for _, read := range f.reads[posted:] {
-				if strings.Contains(read, "/pulls") {
-					t.Fatalf("read back after the POST: %s", read)
-				}
-			}
-			for _, id := range v.LoopState.Children {
-				if c := f.view(j, id); c.Type == approval.PRCreate && (c.Status == "executed" || c.ReadBackAllowed()) {
-					t.Fatalf("the PR child %s may be read back", c.Status)
-				}
-			}
-		})
 	}
 }
 
@@ -884,7 +782,7 @@ func TestReviewLoopRunsWithSignalDown(t *testing.T) {
 		if optIn {
 			j.SetSignalRecordActions([]approval.Action{approval.ReviewLoop})
 		}
-		v := f.loop(j, createMode)
+		v := f.loop(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
 		if v.LoopState.Outcome != "approved" {
 			t.Fatalf("loop %+v", v.LoopState)
 		}
@@ -908,14 +806,14 @@ func TestReviewLoopRunsWithSignalDown(t *testing.T) {
 			}
 		}
 		want := []string{"app.action.proposed:agent.review_loop", "app.action.approved:agent.review_loop"}
-		for range []string{"prepare", "build", "open_pr", "review", "gates"} {
+		for range []string{"prepare", "build", "review", "gates"} {
 			want = append(want, "app.loop.step:agent.review_loop")
 		}
 		want = append(want, "app.loop.ended:agent.review_loop")
 		if !slices.Equal(loopRecords, want) {
 			t.Fatalf("loop records %v", loopRecords)
 		}
-		if !slices.Contains(sink.types, "app.action.executed:github.pr.create") || !slices.Contains(sink.types, "app.action.approved:agent.run") {
+		if !slices.Contains(sink.types, "app.action.approved:agent.run") {
 			t.Fatalf("child records %v", sink.types)
 		}
 	}
@@ -944,114 +842,6 @@ func TestRunFinishHandsTheLoopItsOutcomeOnce(t *testing.T) {
 	if got := h.finish("apr_01m7wyd4m0f858m2ga1850m2ga", failed, long, true); got != failed || len(seen) != 1 || seen[0] != long {
 		t.Fatalf("called %d times", len(seen))
 	}
-}
-
-func (f *loopFixture) holdsToken(id string) bool {
-	f.h.loop.mu.Lock()
-	defer f.h.loop.mu.Unlock()
-	_, held := f.h.loop.tokens[id]
-	return held
-}
-
-// The write token is unsealed only for a loop that will create its pull request, after its own
-// account is authenticated, and erased right after the create attempt, whatever its outcome, or
-// whenever an advance ends first. A loop bound to an existing PR never unseals it.
-func TestReviewLoopWriteTokenOnlyForTheCreate(t *testing.T) {
-	t.Run("existing PR", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		loop, _ := f.approve(j, nil)
-		if f.unsealed != 0 || f.holdsToken(loop.ID) {
-			t.Fatalf("unsealed %d", f.unsealed)
-		}
-	})
-	for _, tc := range []struct {
-		name string
-		post func(*loopFixture) func(*http.Request) (*http.Response, error)
-	}{
-		{"created", nil},
-		{"refused", func(*loopFixture) func(*http.Request) (*http.Response, error) {
-			return func(*http.Request) (*http.Response, error) { return jsonReply(422, nil), nil }
-		}},
-		{"unclear", func(*loopFixture) func(*http.Request) (*http.Response, error) {
-			return func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") }
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newLoopFixture(t)
-			j := f.enable()
-			if tc.post != nil {
-				f.post = tc.post(f)
-			}
-			var id string
-			heldAtBuild, heldAtPost, heldAtReview := false, false, true
-			f.script(func(int) fakeRun {
-				heldAtBuild = f.holdsToken(id)
-				return f.pushed()
-			}, func(_ int, head string) fakeRun {
-				heldAtReview = f.holdsToken(id)
-				return fakeRun{message: "APPROVE " + head}
-			})
-			if post := f.post; post != nil {
-				f.post = func(r *http.Request) (*http.Response, error) { heldAtPost = f.holdsToken(id); return post(r) }
-			} else {
-				f.post = func(r *http.Request) (*http.Response, error) { heldAtPost = f.holdsToken(id); return f.createPR(r) }
-			}
-			loop, _ := f.approve(j, createMode)
-			id = loop.ID
-			f.advance(id)
-			if f.unsealed != 1 || !heldAtBuild || !heldAtPost || heldAtReview && tc.name == "created" || f.holdsToken(id) {
-				t.Fatalf("unsealed %d, held at build %v, POST %v, review %v, after %v", f.unsealed, heldAtBuild, heldAtPost, heldAtReview, f.holdsToken(id))
-			}
-		})
-	}
-	t.Run("an advance that pauses", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		loop, _ := f.approve(j, createMode)
-		f.h.loop.identities = func(context.Context, approval.Object) (loopIdentity, error) {
-			return loopIdentity{}, approval.Refusal{Code: "unavailable"}
-		}
-		f.advance(loop.ID)
-		if v := f.view(j, loop.ID); v.Status != approval.LoopRunning || f.holdsToken(loop.ID) {
-			t.Fatalf("paused %s, token held %v", v.Status, f.holdsToken(loop.ID))
-		}
-	})
-	t.Run("cancel and shutdown", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		loop, _ := f.approve(j, createMode)
-		checkWorktreeFixture(t, f.h.Cancel(loop.ID))
-		if f.holdsToken(loop.ID) {
-			t.Fatal("Cancel loop kept the token")
-		}
-		other, _ := f.approve(j, func(o approval.Object) {
-			createMode(o)
-			o["builder"].(approval.Object)["worktree"] = "loop-builder-2"
-			o["branch"] = "feature/other"
-		})
-		f.h.Wait()
-		if f.holdsToken(other.ID) {
-			t.Fatal("shutdown kept the token")
-		}
-	})
-	t.Run("another account", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		params := loopStatement()
-		params["builder"].(approval.Object)["create_at"] = f.headSHA()
-		createMode(params)
-		p, err := j.Add(approval.Request{Type: approval.ReviewLoop, Params: params, Reason: "r", Agent: "fixture"}, approval.PeerLabel{}, f.clock())
-		checkWorktreeFixture(t, err)
-		resolved, err := f.h.Resolve(t.Context(), p)
-		checkWorktreeFixture(t, err)
-		fr, err := resolved.FreezeLoop(p, "", "")
-		checkWorktreeFixture(t, err)
-		f.userID = 124 // the sealed token now authenticates as another account
-		if _, err := f.h.Unlock(&fr, make([]byte, 32)); refusalCode(err) != "identity_changed" {
-			t.Fatalf("unlock: %v", err)
-		}
-	})
 }
 
 // A build that pushes nothing fails even when the remote branch was already ahead of the commit
@@ -1131,114 +921,34 @@ func TestReviewLoopVerdictFailsClosedOnSkippedOutput(t *testing.T) {
 	}
 }
 
-// No path keeps the write token past the advance that holds it: not a failed first journal read,
-// and not work in flight at the grant's deadline, which ends with the deadline.
-func TestReviewLoopWriteTokenEndsWithTheAdvance(t *testing.T) {
-	t.Run("the first journal read fails", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		loop, _ := f.approve(j, createMode)
-		if !f.holdsToken(loop.ID) {
-			t.Fatal("no token to erase")
-		}
-		checkWorktreeFixture(t, j.Close())
-		_ = f.h.Advance(t.Context(), loop.ID)
-		if f.holdsToken(loop.ID) {
-			t.Fatal("a failed journal read kept the token")
-		}
-	})
-	t.Run("in flight at the deadline", func(t *testing.T) {
-		f := newLoopFixture(t)
-		j := f.enable()
-		deadline := f.clock().Add(2 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
-		loop, _ := f.approve(j, func(o approval.Object) { createMode(o); o["deadline"] = deadline })
-		var stopped []string
-		f.h.loop.stopRun = func(id string) error { stopped = append(stopped, id); return nil }
-		var ended error
-		f.h.loop.launch = func(ctx context.Context, v approval.View) error {
-			if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
-				return err
-			}
-			checkWorktreeFixture(t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
-			<-ctx.Done() // the build works until the grant's deadline
-			ended = ctx.Err()
-			f.mu.Lock()
-			f.now = f.now.Add(3 * time.Second)
-			f.mu.Unlock()
-			return nil
-		}
-		f.advance(loop.ID)
-		if !errors.Is(ended, context.DeadlineExceeded) || f.holdsToken(loop.ID) || len(stopped) != 1 {
-			t.Fatalf("ended %v, token held %v, stopped %v", ended, f.holdsToken(loop.ID), stopped)
-		}
-		if v := f.view(j, loop.ID); v.LoopState.Outcome != "expired" {
-			t.Fatalf("loop %+v", v.LoopState)
-		}
-	})
-}
-
-// A 201 to the claimed POST that arrives after Cancel loop won is recorded as a fact on the child
-// and the ended loop; the loop stays ended and nothing further runs.
-func TestReviewLoopCreatedAfterCancelIsRecorded(t *testing.T) {
+// Work in flight at the grant's deadline ends with it: the advance's context ends, and the run
+// still working is stopped.
+func TestReviewLoopWorkEndsAtTheDeadline(t *testing.T) {
 	f := newLoopFixture(t)
 	j := f.enable()
-	var id string
-	f.post = func(r *http.Request) (*http.Response, error) {
-		checkWorktreeFixture(t, f.h.Cancel(id))
-		return f.createPR(r)
-	}
-	loop, _ := f.approve(j, createMode)
-	id = loop.ID
-	f.advance(id)
-	v := f.view(j, id)
-	if v.LoopState.Outcome != "declined" || v.LoopState.PR != 7 || v.LoopState.PRNode != "PR_kwDOCreated07" || len(f.launched) != 1 {
-		t.Fatalf("loop %+v, %d launches", v.LoopState, len(f.launched))
-	}
-	for _, child := range v.LoopState.Children {
-		if c := f.view(j, child); c.Type == approval.PRCreate && (c.Status != "executed" || c.Outcome.Native != "github:pr:acme/created#7") {
-			t.Fatalf("the create child is %s %+v", c.Status, c.Outcome)
+	deadline := f.clock().Add(2 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+	loop, _ := f.approve(j, func(o approval.Object) { o["deadline"] = deadline })
+	var stopped []string
+	f.h.loop.stopRun = func(id string) error { stopped = append(stopped, id); return nil }
+	var ended error
+	f.h.loop.launch = func(ctx context.Context, v approval.View) error {
+		if _, err := j.ClaimRunDispatch(v.ID, 4242, f.clock()); err != nil {
+			return err
 		}
+		checkWorktreeFixture(t, j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, f.clock()))
+		<-ctx.Done() // the build works until the grant's deadline
+		ended = ctx.Err()
+		f.mu.Lock()
+		f.now = f.now.Add(3 * time.Second)
+		f.mu.Unlock()
+		return nil
 	}
-}
-
-// The write token's page is erased the moment the grant's deadline passes or the service shuts
-// down, while the engine is still busy and before any advance returns, and a create attempt after
-// that finds no token and is refused before its POST.
-func TestReviewLoopWriteTokenErasedWhenTheGrantEnds(t *testing.T) {
-	for _, end := range []string{"deadline", "shutdown"} {
-		t.Run(end, func(t *testing.T) {
-			f := newLoopFixture(t)
-			j := f.enable()
-			loop, grant := f.approve(j, createMode)
-			f.h.loop.dropToken(loop.ID)
-			// Armed against a fixed deadline: 50ms away for this case, the grant's own otherwise.
-			deadline := f.view(j, loop.ID).ExpiresAt
-			if end == "deadline" {
-				deadline = f.clock().Add(50 * time.Millisecond)
-			}
-			f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
-			erased := false
-			f.script(func(int) fakeRun {
-				if end == "shutdown" {
-					f.h.BeginShutdown() // the service begins shutting down; its journal is still open
-				}
-				// The build is still working: nothing has returned to the engine yet.
-				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !erased; time.Sleep(10 * time.Millisecond) {
-					erased = !f.holdsToken(loop.ID)
-				}
-				return f.pushed()
-			}, nil)
-			f.advance(loop.ID)
-			v := f.view(j, loop.ID)
-			if !erased || v.LoopState.Reason != "pr_not_created" || len(f.writes) != 0 {
-				t.Fatalf("erased during the build %v; loop %+v, writes %v", erased, v.LoopState, f.writes)
-			}
-			for _, id := range v.LoopState.Children {
-				if c := f.view(j, id); c.Type == approval.PRCreate && (c.Outcome == nil || c.Outcome.Error != "credential_unavailable") {
-					t.Fatalf("the create child: %s %+v", c.Status, c.Outcome)
-				}
-			}
-		})
+	f.advance(loop.ID)
+	if !errors.Is(ended, context.DeadlineExceeded) || len(stopped) != 1 {
+		t.Fatalf("ended %v, stopped %v", ended, stopped)
+	}
+	if v := f.view(j, loop.ID); v.LoopState.Outcome != "expired" {
+		t.Fatalf("loop %+v", v.LoopState)
 	}
 }
 
@@ -1260,65 +970,5 @@ func TestReviewLoopVerdictFailsClosedOnReadError(t *testing.T) {
 	}
 	if r := readRunReport(out, int64(len(approve))); !strings.HasPrefix(r.message, "APPROVE") {
 		t.Fatalf("a clean read lost %q", r.message)
-	}
-}
-
-// Cancel loop erases the write token before it waits on any run's stop, and an install racing the
-// cancel cannot put it back.
-func TestReviewLoopCancelErasesTheTokenFirst(t *testing.T) {
-	f := newLoopFixture(t)
-	j := f.enable()
-	var id string
-	heldAtStop := true
-	f.h.loop.stopRun = func(string) error { heldAtStop = f.holdsToken(id); return nil }
-	var grant int64
-	f.script(func(int) fakeRun {
-		checkWorktreeFixture(t, f.h.Cancel(id))
-		// A StartLoop that read the loop as running before the cancel installs its token after it.
-		f.h.loop.holdToken(id, grant, secret("fixture-sealed"), f.view(j, id).ExpiresAt)
-		return f.pushed()
-	}, nil)
-	loop, g := f.approve(j, createMode)
-	id, grant = loop.ID, g
-	f.advance(id)
-	if heldAtStop || f.holdsToken(id) || f.view(j, id).LoopState.Outcome != "declined" {
-		t.Fatalf("held at the stop %v, held after %v", heldAtStop, f.holdsToken(id))
-	}
-}
-
-// Custody is bounded by the grant's fixed deadline and the start of shutdown: a page is never
-// installed or copied after either, however long the copy or the checks took.
-func TestReviewLoopWriteTokenBoundedByTheFixedDeadline(t *testing.T) {
-	f := newLoopFixture(t)
-	j := f.enable()
-	loop, grant := f.approve(j, createMode)
-	deadline := f.view(j, loop.ID).ExpiresAt
-	if f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
-		t.Fatal("no copy before the deadline")
-	}
-	// The deadline passes in the service's clock before the watcher's timer fires: no copy.
-	f.mu.Lock()
-	f.now = deadline.Add(-time.Millisecond)
-	f.mu.Unlock()
-	f.h.loop.mu.Lock()
-	f.h.loop.tokens[loop.ID].deadline = f.clock() // as if the copy and checks had used up the time
-	f.h.loop.mu.Unlock()
-	if !f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
-		t.Fatal("copied at the deadline")
-	}
-	f.h.loop.dropToken(loop.ID)
-	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), f.clock())
-	if f.holdsToken(loop.ID) {
-		t.Fatal("installed at the deadline")
-	}
-	// After shutdown began, nothing is installed or copied.
-	f.mu.Lock()
-	f.now = loopT0
-	f.mu.Unlock()
-	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
-	f.h.BeginShutdown()
-	f.h.loop.holdToken(loop.ID, grant, secret("fixture-sealed"), deadline)
-	if f.holdsToken(loop.ID) || !f.h.loop.writeToken(loop.ID, grant, f.clock()).Empty() {
-		t.Fatal("a token after shutdown began")
 	}
 }

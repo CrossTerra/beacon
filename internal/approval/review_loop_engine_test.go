@@ -247,125 +247,6 @@ func TestReviewLoopRestartNeedsReapproval(t *testing.T) {
 		})
 	}
 
-	t.Run("unresolved PR create", func(t *testing.T) {
-		dir := scratch(t)
-		j := open(t, dir, t0)
-		loop, grant := runningLoop(t, j, func(r *Request) {
-			delete(r.Params, "pr")
-			r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-			r.Params["merge"] = Object{"mode": "off"}
-		})
-		pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
-		must(t, err)
-		f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-			Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-		must(t, err)
-		must(t, j.ApproveLoopChild(f, grant, t0))
-		_, err = j.Start(pr.ID, t0)
-		must(t, err)
-		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-		j = reopen(t, j, dir, t0.Add(time.Minute))
-		v := loopView(t, j, loop.ID, t0.Add(time.Minute))
-		if v.Status != LoopEnded || v.LoopState.Outcome != "stopped" || v.LoopState.Reason != "pr_not_created" || v.Approvable() || v.LoopState.PRNode != "" {
-			t.Fatalf("an unresolved create: %s %+v", v.Status, v.LoopState)
-		}
-		if pending, _ := j.Pending(t0.Add(time.Minute)); slices.ContainsFunc(pending, func(p Proposal) bool { return p.ID == loop.ID }) {
-			t.Fatal("a loop stopped by an unresolved create was offered for reapproval")
-		}
-	})
-	t.Run("created PR is bound only from the loop's own reply", func(t *testing.T) {
-		dir := scratch(t)
-		j := open(t, dir, t0)
-		loop, grant := runningLoop(t, j, func(r *Request) {
-			delete(r.Params, "pr")
-			r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-			r.Params["merge"] = Object{"mode": "off"}
-		})
-		pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
-		must(t, err)
-		f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-			Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-		must(t, err)
-		must(t, j.ApproveLoopChild(f, grant, t0))
-		_, err = j.Start(pr.ID, t0)
-		must(t, err)
-		receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
-		if err := j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0); !errors.Is(err, ErrTransition) {
-			t.Fatal("a PR was bound without the loop's own claim")
-		}
-		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-		for name, bad := range map[string]Result{
-			"read back":    {ConfirmedBy: "read_back", Native: receipt.Native, Text: PRFound},
-			"another PR":   {ConfirmedBy: "reply", Native: "github:pr:example/beacon#43", Text: PRCreated},
-			"a failure":    {ConfirmedBy: "reply", Error: "rejected"},
-			"another repo": {ConfirmedBy: "reply", Native: "github:pr:example/other#42", Text: PRCreated},
-		} {
-			if err := j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", bad, t0); err == nil {
-				t.Fatalf("bound with %s", name)
-			}
-		}
-		before := scratch(t)
-		copyJournal(t, dir, before)
-		must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0))
-		j = reopen(t, j, dir, t0.Add(time.Minute))
-		if v := loopView(t, j, loop.ID, t0.Add(time.Minute)); v.Status != "needs_reapproval" || v.LoopState.PR != 42 || v.LoopState.PRNode != "PR_kwDOFixture42" {
-			t.Fatalf("a bound create: %s %+v", v.Status, v.LoopState)
-		}
-		// The binding and the child's 201 receipt are one frame: the child is never left unknown.
-		if c := loopView(t, j, pr.ID, t0.Add(time.Minute)); c.Status != "executed" || c.Outcome == nil || c.Outcome.Native != receipt.Native {
-			t.Fatalf("the create child after a restart: %s %+v", c.Status, c.Outcome)
-		}
-		// A binding recorded as a local fact on its own is refused on replay.
-		c, err := os.OpenFile(filepath.Join(before, journalName), os.O_WRONLY|os.O_APPEND, 0o600)
-		must(t, err)
-		must(t, appendFrame(c, frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PR: 42, PRNode: "PR_kwDOFixture42", Child: pr.ID}}))
-		must(t, c.Close())
-		if r, err := OpenJournal(before, t0, ""); err == nil {
-			r.Close()
-			t.Fatal("replay accepted a PR binding without the child's result")
-		}
-	})
-	t.Run("a 201 after the loop ended is recorded as a fact", func(t *testing.T) {
-		for _, end := range []string{"cancelled", "expired"} {
-			dir := scratch(t)
-			j := open(t, dir, t0)
-			loop, grant := runningLoop(t, j, func(r *Request) {
-				delete(r.Params, "pr")
-				r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-				r.Params["merge"] = Object{"mode": "off"}
-			})
-			pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
-			must(t, err)
-			f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-				Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-			must(t, err)
-			must(t, j.ApproveLoopChild(f, grant, t0))
-			_, err = j.Start(pr.ID, t0)
-			must(t, err)
-			must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-			at := t0.Add(time.Minute)
-			if end == "cancelled" {
-				_, err = j.CancelLoop(loop.ID, at)
-				must(t, err)
-			} else {
-				at = t0.Add(13 * time.Hour)
-				loopView(t, j, loop.ID, at) // the sweep ends it at its deadline
-			}
-			receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
-			must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, at))
-			j = reopen(t, j, dir, at)
-			v := loopView(t, j, loop.ID, at)
-			if v.Status != LoopEnded || v.LoopState.PRNode != "PR_kwDOFixture42" || v.LoopState.PR != 42 || v.Approvable() {
-				t.Fatalf("%s: %s %+v", end, v.Status, v.LoopState)
-			}
-			if c := loopView(t, j, pr.ID, at); c.Status != "executed" || c.Outcome.Native != receipt.Native {
-				t.Fatalf("%s: the create child is %s", end, c.Status)
-			}
-			if _, err := j.AddLoopChild(loop.ID, grant, loopChildRun(loop), at); !errors.Is(err, ErrTransition) {
-				t.Fatalf("%s: the ended loop made a child: %v", end, err)
-			}
-		}
-	})
 	t.Run("deadline passed while stopped", func(t *testing.T) {
 		dir := scratch(t)
 		j := open(t, dir, t0)
@@ -753,25 +634,6 @@ func TestReviewLoopStatusView(t *testing.T) {
 	}
 }
 
-// createLoopPR is a create-mode loop with its PR child approved through it and started.
-func createLoopPR(t *testing.T, j *Journal) (Proposal, Proposal) {
-	t.Helper()
-	loop, grant := runningLoop(t, j, func(r *Request) {
-		delete(r.Params, "pr")
-		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-		r.Params["merge"] = Object{"mode": "off"}
-	})
-	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
-	must(t, err)
-	f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-	must(t, err)
-	must(t, j.ApproveLoopChild(f, grant, t0))
-	_, err = j.Start(pr.ID, t0)
-	must(t, err)
-	return loop, pr
-}
-
 // Every child claim checks the loop's deadline at its own time, before any sweep has recorded it,
 // and replay applies the same rule to each start and permit frame.
 func TestReviewLoopChildClaimsHonourTheDeadline(t *testing.T) {
@@ -797,13 +659,6 @@ func TestReviewLoopChildClaimsHonourTheDeadline(t *testing.T) {
 		t.Fatalf("loop: %s", v.Status)
 	}
 
-	t.Run("PR claim", func(t *testing.T) {
-		j := open(t, scratch(t), t0)
-		_, pr := createLoopPR(t, j)
-		if err := j.ClaimLoopPRCreate(pr.ID, deadline); !errors.Is(err, ErrTransition) {
-			t.Fatalf("a PR claim at the deadline: %v", err)
-		}
-	})
 	t.Run("replay", func(t *testing.T) {
 		for name, write := range map[string]func(j *Journal, run Proposal) frame{
 			"start after the loop ended": func(j *Journal, run Proposal) frame {
@@ -857,93 +712,6 @@ func TestReviewLoopChildClaimsHonourTheDeadline(t *testing.T) {
 	})
 }
 
-// A loop's PR creation claims only through the durable loop claim, and its unclear outcome is never
-// settled by read-back, automatic or manual: the restart stops the loop with pr_not_created.
-func TestReviewLoopPRCreateNeverReadBack(t *testing.T) {
-	dir := scratch(t)
-	j := open(t, dir, t0)
-	loop, pr := createLoopPR(t, j)
-	if j.ClaimDispatch(pr.ID) {
-		t.Fatal("the generic claim dispatched a loop PR creation")
-	}
-	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-	j = reopen(t, j, dir, t0)
-	if v := loopView(t, j, pr.ID, t0); v.Status != "outcome_unknown" || v.ReadBackAllowed() {
-		t.Fatalf("PR child after restart: %s", v.Status)
-	}
-	if slices.ContainsFunc(j.Unknowns(), func(v View) bool { return v.ID == pr.ID }) {
-		t.Fatal("a loop PR creation was queued for read-back")
-	}
-	if err := j.SetResult(pr.ID, Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRCreated}, t0); !errors.Is(err, ErrTransition) {
-		t.Fatalf("a read-back settled a loop PR creation: %v", err)
-	}
-	if v := loopView(t, j, loop.ID, t0); v.LoopState.Reason != "pr_not_created" {
-		t.Fatalf("loop: %+v", v.LoopState)
-	}
-}
-
-// Replay holds the loop's PR claim and its result to the rules the live journal holds them to:
-// the claim names a started PR child of this loop under the loop's live grant before its deadline,
-// and a read-back never settles the loop's PR creation.
-func TestReviewLoopPRClaimReplay(t *testing.T) {
-	deadline := t0.Add(12 * time.Hour)
-	for name, tc := range map[string]struct {
-		write func(j *Journal, loop, pr Proposal) frame
-		ok    bool
-	}{
-		"the claim as committed live (control)": {func(j *Journal, loop, pr Proposal) frame {
-			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant}}
-		}, true},
-		"a claim after the deadline": {func(j *Journal, loop, pr Proposal) frame {
-			return frame{Kind: "loop_local", ID: loop.ID, At: deadline.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant}}
-		}, false},
-		"a claim naming no child": {func(j *Journal, loop, pr Proposal) frame {
-			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true}}
-		}, false},
-		"a claim under another grant": {func(j *Journal, loop, pr Proposal) frame {
-			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: pr.ID, Grant: j.states[pr.ID].loopGrant + 1}}
-		}, false},
-		"a claim naming the loop itself": {func(j *Journal, loop, pr Proposal) frame {
-			return frame{Kind: "loop_local", ID: loop.ID, At: t0.UnixMilli(), Loop: &loopFrame{PRClaimed: true, Child: loop.ID, Grant: j.states[pr.ID].loopGrant}}
-		}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := scratch(t)
-			j := open(t, dir, t0)
-			loop, pr := createLoopPR(t, j)
-			must(t, appendFrame(j.file, tc.write(j, loop, pr)))
-			must(t, j.Close())
-			r, err := OpenJournal(dir, t0, "")
-			if tc.ok {
-				must(t, err)
-				defer r.Close()
-				if v := loopView(t, r, loop.ID, t0); v.LoopState.Reason != "pr_not_created" {
-					t.Fatalf("a replayed claim did not stop the loop at the restart: %+v", v.LoopState)
-				}
-				return
-			}
-			if err == nil {
-				r.Close()
-				t.Fatal("replay accepted the claim")
-			}
-		})
-	}
-	t.Run("a read-back result", func(t *testing.T) {
-		dir := scratch(t)
-		j := open(t, dir, t0)
-		_, pr := createLoopPR(t, j)
-		must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-		j = reopen(t, j, dir, t0) // the child is now outcome_unknown
-		must(t, appendFrame(j.file, frame{Kind: "executed", ID: pr.ID, Seq: j.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli(),
-			Result: &Result{ConfirmedBy: "read_back", Native: "github:pr:example/beacon#42", Text: PRFound}}))
-		must(t, j.Close())
-		if r, err := OpenJournal(dir, t0, ""); err == nil {
-			r.Close()
-			t.Fatal("replay accepted a read-back of the loop's PR creation")
-		}
-	})
-}
-
 func TestReviewLoopDirectoriesAllowCheckoutAsRoot(t *testing.T) {
 	p := loopProposal("apr_01m7wyd4m0f858m2ga1850m2ga", loopParams())
 	b, _ := loopBindingFor(p)
@@ -983,10 +751,9 @@ func TestReviewLoopRunsCountedAtLaunch(t *testing.T) {
 	if _, err := j.ClaimRunDispatch(over.ID, 42, t0); !errors.Is(err, ErrTransition) {
 		t.Fatalf("a launch past caps.runs claimed its permit: %v", err)
 	}
-	// A PR creation child is not an agent.run launch and does not count.
-	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
+	// A merge child is not an agent.run launch and does not count.
+	_, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[1], t0)
 	must(t, err)
-	_ = pr
 	j = reopen(t, j, dir, t0)
 	if v := loopView(t, j, loop.ID, t0); v.LoopState.Runs != 4 {
 		t.Fatalf("replayed runs %d", v.LoopState.Runs)
@@ -1091,39 +858,6 @@ func TestReviewLoopShutdownStopsInterruptTheLoop(t *testing.T) {
 	}
 }
 
-// A graceful shutdown with the loop's PR creation claimed and unanswered stops the loop as
-// interrupted, independent of the POST's result; a 201 that then arrives is recorded on the child
-// and the ended loop, whose stop reason stays true.
-func TestReviewLoopShutdownDuringPRCreate(t *testing.T) {
-	dir := scratch(t)
-	j := open(t, dir, t0)
-	loop, grant := runningLoop(t, j, func(r *Request) {
-		delete(r.Params, "pr")
-		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-		r.Params["merge"] = Object{"mode": "off"}
-	})
-	pr, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0)
-	must(t, err)
-	f, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-	must(t, err)
-	must(t, j.ApproveLoopChild(f, grant, t0))
-	_, err = j.Start(pr.ID, t0)
-	must(t, err)
-	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-	must(t, j.Shutdown(t0))
-	receipt := Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}
-	must(t, j.RecordLoopPRCreated(pr.ID, 42, "PR_kwDOFixture42", receipt, t0))
-	j = reopen(t, j, dir, t0)
-	v := loopView(t, j, loop.ID, t0)
-	if v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted || v.LoopState.PRNode != "PR_kwDOFixture42" {
-		t.Fatalf("loop: %s %+v", v.Status, v.LoopState)
-	}
-	if c := loopView(t, j, pr.ID, t0); c.Status != "executed" {
-		t.Fatalf("the create child is %s", c.Status)
-	}
-}
-
 // A run failure recorded after the service began shutting down counts as caused by the shutdown,
 // whatever it says, even when it is recorded before the loop lapses.
 func TestReviewLoopFailureDuringShutdownInterrupts(t *testing.T) {
@@ -1149,5 +883,54 @@ func TestReviewLoopFailureDuringShutdownInterrupts(t *testing.T) {
 				t.Fatalf("after shutdown: %s %+v", v.Status, v.LoopState)
 			}
 		})
+	}
+}
+
+// BeginShutdown publishes the stopping mark without waiting for the journal lock, so a stalled
+// journal write cannot delay the reaper's stop.
+func TestBeginShutdownDoesNotWaitForTheJournal(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	j.mu.Lock() // a journal write stalled in its sync holds the lock
+	done := make(chan struct{})
+	go func() { j.BeginShutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		j.mu.Unlock()
+		t.Fatal("BeginShutdown waited for the journal lock")
+	}
+	stopping := j.isStopping()
+	j.mu.Unlock()
+	if !stopping {
+		t.Fatal("the journal is not stopping")
+	}
+	if _, err := j.Add(loopRequest(), PeerLabel{}, t0); !errors.Is(err, ErrStopping) {
+		t.Fatalf("a proposal after shutdown began: %v", err)
+	}
+}
+
+// A loop run's failure recorded after shutdown began carries its interruption with it: a crash
+// before the loop's end is recorded still stops the loop at the next start, never reapproval.
+func TestReviewLoopInterruptionPersistsWithTheFailure(t *testing.T) {
+	dir := scratch(t)
+	j := open(t, dir, t0)
+	loop, grant := runningLoop(t, j, nil)
+	run := startedLoopRun(t, j, loop, grant)
+	j.BeginShutdown()
+	must(t, j.FailUnclaimed(run.ID, Result{ConfirmedBy: "pre_dispatch", Error: "supervisor_unavailable"}, t0))
+	must(t, j.Close()) // the process exits before Shutdown lapses the loop
+	j = open(t, dir, t0)
+	if v := loopView(t, j, loop.ID, t0); v.Status != LoopEnded || v.LoopState.Reason != "run_failed" || v.LoopState.Error != LoopInterrupted {
+		t.Fatalf("after the crash: %s %+v", v.Status, v.LoopState)
+	}
+	// The mark rides only on a loop run's failure.
+	copied := scratch(t)
+	copyJournal(t, dir, copied)
+	c := open(t, copied, t0)
+	must(t, appendFrame(c.file, frame{Kind: "withdrawn", ID: loop.ID, Seq: c.lastSeq + 1, Nonce: nonce(), At: t0.UnixMilli(), Interrupted: true}))
+	must(t, c.Close())
+	if r, err := OpenJournal(copied, t0, ""); err == nil {
+		r.Close()
+		t.Fatal("replay accepted an interruption mark on another frame")
 	}
 }

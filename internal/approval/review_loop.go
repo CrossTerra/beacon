@@ -54,7 +54,7 @@ var ReviewLoopStopReasons = []string{
 var ReviewLoopRefusals = []string{
 	"template_placeholder", ReviewNotIndependent, "model_unavailable", "limits_unavailable", "git_unavailable",
 	"worktree_root_unconfigured", "worktree_exists", "worktree_branch_exists", "worktree_missing", "pr_draft",
-	"partial_clone_unsupported", "repository_not_configured",
+	"partial_clone_unsupported", "repository_not_configured", ReviewLoopPRRequired,
 }
 
 var (

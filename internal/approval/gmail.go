@@ -160,7 +160,7 @@ func (j *Journal) AddGmail(r Request, peer PeerLabel, at time.Time, placement Gm
 func (j *Journal) ReserveGmailSend(f Frozen, at time.Time, limit int) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping || limit < 1 || limit > MaxGmailSendsPerHour {
+	if j.isStopping() || limit < 1 || limit > MaxGmailSendsPerHour {
 		return ErrTransition
 	}
 	if err := j.require(f.ID, "pending", at); err != nil {

@@ -882,7 +882,7 @@ func TestReviewLoopLocalJournalReloads(t *testing.T) {
 		t.Fatal("a loop without the opt-in is not local-only")
 	}
 	ids := []string{loop.ID}
-	for _, r := range loopChildRequests() {
+	for _, r := range loopChildRequests()[:2] { // a loop makes no PR creation child
 		got, err := j.AddLoopChild(loop.ID, grant, r, t0)
 		must(t, err)
 		if !got.SignalLocalOnly || got.LoopRecords || got.Loop != loop.ID {
@@ -930,44 +930,24 @@ func TestReviewLoopReplayRejectsMismatchedDelivery(t *testing.T) {
 	}
 }
 
-// An opted-in loop delivers its own and its children's records, including PR creation and merge
-// records whose action types are not opted in on their own, subject to the capability gates.
+// An opted-in loop delivers its own and its children's records, including merge records whose
+// action type is not opted in on its own, subject to the capability gates.
 func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	j := open(t, scratch(t), t0)
 	j.SetSignalRecordActions([]Action{ReviewLoop})
-	loop, grant := runningLoop(t, j, func(r *Request) {
-		delete(r.Params, "pr")
-		r.Params["create"] = Object{"title": "Add the fixture feature", "body": ""}
-	})
+	loop, grant := runningLoop(t, j, nil)
 	if loop.SignalLocalOnly || !loop.LoopRecords {
 		t.Fatal("the loop did not take the review loop opt-in")
 	}
-	requests := loopChildRequests()
-	merge, err := j.AddLoopChild(loop.ID, grant, requests[1], t0)
+	merge, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[1], t0)
 	must(t, err)
-	pr, err := j.AddLoopChild(loop.ID, grant, requests[2], t0)
-	must(t, err)
-	for _, p := range []Proposal{merge, pr} {
-		if p.SignalLocalOnly || !p.LoopRecords {
-			t.Fatalf("%s took its own type's opt-in instead of the loop's", p.Type)
-		}
+	if merge.SignalLocalOnly || !merge.LoopRecords {
+		t.Fatalf("%s took its own type's opt-in instead of the loop's", merge.Type)
 	}
-	pf, err := Freeze(pr, Binding{Origin: "https://api.github.com", Account: "fixture-writer",
-		Destination: Object{"head": "feature/loop", "base": "main", "repository_id": int64(1001)}}, "")
-	must(t, err)
-	must(t, j.ApproveLoopChild(pf, grant, t0))
-	_, err = j.Start(pr.ID, t0)
-	must(t, err)
-	if j.ClaimDispatch(pr.ID) {
-		t.Fatal("a loop PR creation claimed without its durable loop claim")
-	}
-	must(t, j.ClaimLoopPRCreate(pr.ID, t0))
-	must(t, j.SetResult(pr.ID, Result{ConfirmedBy: "reply", Native: "github:pr:example/beacon#42", Text: PRCreated}, t0))
 	must(t, j.RecordLoopStep(loop.ID, grant, LoopStep{Phase: "prepare"}, t0))
-	// The loop's proposal, approval and step, the merge proposal and the PR creation result; the
-	// PR's earlier records stay local by type.
-	if n := j.DeliveryStatus().Waiting; n != 5 {
-		t.Fatalf("queued %d records, want 5", n)
+	// The loop's proposal, approval and step, and the merge proposal.
+	if n := j.DeliveryStatus().Waiting; n != 4 {
+		t.Fatalf("queued %d records, want 4", n)
 	}
 	server := signalFake(t, "review_loop_records", "merge_when_ready_records", "pr_create_records")
 	full := allCapabilities(t)
@@ -983,7 +963,7 @@ func TestReviewLoopOptInDeliversChildRecords(t *testing.T) {
 	}
 	result, err = j.Drain(gate(full), loopWho, server.transport)
 	must(t, err)
-	if result.Sent != 5 {
+	if result.Sent != 4 {
 		t.Fatalf("an opted-in loop did not deliver its records: %+v", result)
 	}
 	schema := loadRecordSchema(t)

@@ -84,7 +84,7 @@ func (j *Journal) MarkResumesChecked(at time.Time) error {
 	if !j.healthy() {
 		return ErrJournalUnhealthy
 	}
-	if j.stopping {
+	if j.isStopping() {
 		return ErrStopping
 	}
 	for _, s := range j.order {

@@ -206,7 +206,7 @@ func (j *Journal) ClaimReadyMerge(id string, grant int64, gates MergeGates, at t
 }
 
 func (j *Journal) waitingMerge(id string, grant int64, at time.Time) (*proposalState, error) {
-	if j.stopping {
+	if j.isStopping() {
 		return nil, ErrStopping
 	}
 	if err := j.require(id, "waiting", at); err != nil {

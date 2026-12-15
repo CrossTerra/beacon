@@ -5,11 +5,9 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -62,8 +60,6 @@ func (r *loopRun) rounds(ctx context.Context) (loopStop, error) {
 		switch next.phase {
 		case "build":
 			next, stop, err = r.build(ctx)
-		case "open_pr":
-			next, stop, err = r.openPR(ctx, next.head)
 		case "review":
 			next, stop, err = r.review(ctx, next.head)
 		case "fix":
@@ -103,20 +99,10 @@ func (r *loopRun) cap(key string) int64 {
 	return n
 }
 
-func (r *loopRun) creates() bool { _, ok := r.f.Params["create"]; return ok }
-
-// prBound reports whether the loop has a pull request: from the statement, or its own create.
-func (r *loopRun) prBound() bool { return !r.creates() || r.state.PRNode != "" }
-
-// values are the plain placeholders, from the statement, the bound pull request and the loop.
+// values are the plain placeholders, from the statement and the loop.
 func (r *loopRun) values(head, previous string, round int64) map[string]string {
-	pr := ""
-	if n, ok := r.f.Params["pr"].(int64); ok {
-		pr = strconv.FormatInt(n, 10)
-	} else if r.state.PR > 0 {
-		pr = strconv.FormatInt(r.state.PR, 10)
-	}
-	return map[string]string{"repo": r.param("repo"), "pr": pr, "base": r.param("base"), "branch": r.param("branch"),
+	pr, _ := r.f.Params["pr"].(int64)
+	return map[string]string{"repo": r.param("repo"), "pr": strconv.FormatInt(pr, 10), "base": r.param("base"), "branch": r.param("branch"),
 		"head": head, "previous_head": previous, "round": strconv.FormatInt(round, 10)}
 }
 
@@ -156,9 +142,6 @@ func (r *loopRun) build(ctx context.Context) (loopNext, loopStop, error) {
 	head, stop, err := r.pushed(ctx, "build_pushed_nothing", start, r.state.BuildFrom)
 	if stop.stopped() || err != nil {
 		return loopNext{}, stop, err
-	}
-	if !r.prBound() {
-		return loopNext{phase: "open_pr", head: head}, loopStop{}, nil
 	}
 	return loopNext{phase: "review", head: head}, loopStop{}, nil
 }
@@ -286,20 +269,12 @@ func (r *loopRun) gates(ctx context.Context, head, verdict string) (loopStop, er
 	return loopStop{}, nil
 }
 
-// currentHead checks every identity and reads the head: the pull request's, or before the loop's
-// own pull request exists, the branch's ("" when it does not exist).
+// currentHead checks every identity and reads the pull request's head with them.
 func (r *loopRun) currentHead(ctx context.Context) (string, loopStop, error) {
 	if stop, err := r.checkIdentities(ctx); stop.stopped() || err != nil {
 		return "", stop, err
 	}
-	if r.prBound() {
-		return r.seen.head, loopStop{}, nil
-	}
-	head, err := loopRead(r, ctx, func(ctx context.Context) (string, error) { return r.h.github.branchHead(ctx, r.f.Params) }, "head_missing")
-	if refusalIs(err, "head_missing") {
-		return "", loopStop{}, nil
-	}
-	return head, loopStop{}, err
+	return r.seen.head, loopStop{}, nil
 }
 
 // checkHead requires the head to be the pin: between runs, a moved head stops the loop.
@@ -622,170 +597,4 @@ func (r *loopRun) dropHold(hold *reviewerHold) {
 	}
 	r.e.mu.Unlock()
 	hold.release()
-}
-
-// openPR opens the loop's pull request through the github.pr.create handler, with its adoption,
-// read-back and recovery bypassed: the PR is bound only from a successful response to the loop's
-// own POST carrying the node ID, and any other outcome stops the loop with pr_not_created.
-func (r *loopRun) openPR(ctx context.Context, head string) (loopNext, loopStop, error) {
-	switch {
-	case r.state.PRNode != "":
-		return loopNext{phase: "review", head: head}, loopStop{}, nil
-	case r.state.PRCreateClaimed, r.h.github.pr == nil:
-		return loopNext{}, loopStop{reason: "pr_not_created"}, nil
-	}
-	if r.state.Phase == "open_pr" && len(r.state.StepChildren) == 1 {
-		return loopNext{}, loopStop{reason: "pr_not_created"}, nil // a create is never retried
-	}
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		return loopNext{}, stop, err
-	}
-	create, _ := r.f.Params["create"].(approval.Object)
-	child, err := r.e.journal.AddLoopChild(r.id, r.grant, approval.Request{Type: approval.PRCreate, Reason: "Review loop pull request.",
-		Params: approval.Object{"repo": r.param("repo"), "head": r.param("branch"), "head_sha": head, "base": r.param("base"),
-			"title": create["title"], "body": create["body"], "draft": false}}, r.h.now())
-	if err != nil {
-		return loopNext{}, loopStop{}, journalGone(err)
-	}
-	step := approval.LoopStep{Phase: "open_pr", Head: head, Children: []string{child.ID}}
-	if err := r.e.journal.RecordLoopStep(r.id, r.grant, step, r.h.now()); err != nil {
-		return loopNext{}, loopStop{}, journalGone(err)
-	}
-	resolved, err := loopRead(r, ctx, func(ctx context.Context) (approval.Resolved, error) { return r.h.github.pr.Resolve(ctx, child) },
-		"pr_exists", "head_moved", "head_missing", "repository_not_configured", "repository_changed", "base_missing", "account_mismatch", "not_a_user")
-	switch {
-	case refusalIs(err, "head_moved"), refusalIs(err, "head_missing"):
-		return loopNext{}, loopStop{reason: "head_moved_externally"}, nil
-	case refusalIs(err, "account_mismatch"), refusalIs(err, "not_a_user"), refusalIs(err, "repository_changed"):
-		return loopNext{}, loopStop{reason: "identity_changed"}, nil
-	case errors.Is(err, errLoopPaused), errors.Is(err, context.Canceled):
-		return loopNext{}, loopStop{}, err
-	case err != nil:
-		return loopNext{}, loopStop{reason: "pr_not_created"}, nil
-	}
-	f, err := approval.Freeze(child, resolved.Binding, "")
-	if err != nil {
-		return loopNext{}, loopStop{}, err
-	}
-	if err := r.e.journal.ApproveLoopChild(f, r.grant, r.h.now()); err != nil {
-		return loopNext{}, loopStop{}, journalGone(err)
-	}
-	if _, err := r.e.journal.Start(child.ID, r.h.now()); err != nil {
-		return loopNext{}, loopStop{}, journalGone(err)
-	}
-	v, _, err := r.e.journal.Get(child.ID, r.h.now())
-	if err != nil {
-		return loopNext{}, loopStop{}, err
-	}
-	// The dispatch check before the write: every identity, then the head again.
-	if stop, err := r.checkHead(ctx, head); stop.stopped() || err != nil {
-		_ = stopBeforeDispatch(r.e.journal, child.ID, r.h.now())
-		return loopNext{}, stop, err
-	}
-	_, err = r.h.github.pr.runLoop(ctx, r.e.journal, v, r.e.writeToken(r.id, r.grant, r.h.now()))
-	r.e.dropToken(r.id) // the loop's only write is this attempt, whatever its outcome
-	if err != nil {
-		if refusalIs(err, "account_mismatch") || refusalIs(err, "not_a_user") || refusalIs(err, "repository_changed") {
-			return loopNext{}, loopStop{reason: "identity_changed"}, nil
-		}
-		if errors.Is(err, context.Canceled) {
-			return loopNext{}, loopStop{}, err
-		}
-		return loopNext{}, loopStop{reason: "pr_not_created"}, nil
-	}
-	return loopNext{phase: "review", head: head}, loopStop{}, nil
-}
-
-// heldToken is a loop's write token in its own locked page, with the watcher that erases it.
-type heldToken struct {
-	locked   *keychain.LockedSecret
-	deadline time.Time     // the grant's fixed deadline
-	done     chan struct{} // closed when the page is erased
-	once     sync.Once
-}
-
-// holdToken keeps a loop's write token in a locked page until its create attempt. It installs the
-// page only while the loop's grant is live, before its fixed deadline and before the service began
-// shutting down, under the lock Cancel loop erases it under, so a cancel either finds and erases
-// the page or makes the install refuse. A watcher armed against that fixed deadline and the
-// shutdown signal erases the page the moment either fires, whatever the engine is doing then.
-func (e *loopEngine) holdToken(id string, grant int64, write keychain.Secret, deadline time.Time) {
-	if write.Empty() {
-		return
-	}
-	locked, err := write.LockedCopy()
-	if err != nil {
-		return // the loop's GitHub write then fails before dispatch
-	}
-	held := &heldToken{locked: locked, deadline: deadline, done: make(chan struct{})}
-	e.mu.Lock()
-	if e.shuttingDown() || !e.now().Before(deadline) || !e.journal.LoopLive(id, grant, e.now()) {
-		e.mu.Unlock()
-		e.erase(id, held)
-		return
-	}
-	previous := e.tokens[id]
-	e.tokens[id] = held
-	remaining := deadline.Sub(e.now()) // from the fixed deadline, after the copy and the checks
-	e.mu.Unlock()
-	if previous != nil {
-		e.erase(id, previous)
-	}
-	go func() {
-		t := time.NewTimer(remaining)
-		defer t.Stop()
-		select {
-		case <-t.C:
-		case <-e.shutdown:
-		case <-held.done:
-		}
-		e.erase(id, held)
-	}()
-}
-
-// shuttingDown reports whether the service began shutting down.
-func (e *loopEngine) shuttingDown() bool {
-	select {
-	case <-e.shutdown:
-		return true
-	default:
-		return false
-	}
-}
-
-// writeToken is a copy of the loop's write token for its one write, while the loop's grant is
-// live, before its deadline and before shutdown began, and the page has not been erased; empty
-// otherwise. The caller clears the copy.
-func (e *loopEngine) writeToken(id string, grant int64, at time.Time) keychain.Secret {
-	if !e.journal.LoopLive(id, grant, at) {
-		e.dropToken(id)
-		return keychain.Secret{}
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if held := e.tokens[id]; held != nil && !e.shuttingDown() && e.now().Before(held.deadline) {
-		return held.locked.DispatchCopy()
-	}
-	return keychain.Secret{}
-}
-
-// dropToken erases a loop's write token.
-func (e *loopEngine) dropToken(id string) {
-	e.mu.Lock()
-	held := e.tokens[id]
-	e.mu.Unlock()
-	if held != nil {
-		e.erase(id, held)
-	}
-}
-
-// erase clears one held page, under the lock writeToken copies it under, and ends its watcher.
-func (e *loopEngine) erase(id string, held *heldToken) {
-	e.mu.Lock()
-	if e.tokens[id] == held {
-		delete(e.tokens, id)
-	}
-	held.locked.Clear()
-	e.mu.Unlock()
-	held.once.Do(func() { close(held.done) })
 }

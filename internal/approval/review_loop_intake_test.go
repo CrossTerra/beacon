@@ -623,3 +623,22 @@ func TestReviewLoopSnapshotIsolation(t *testing.T) {
 		t.Fatal("the journal's statement no longer matches its hash")
 	}
 }
+
+// This build runs a loop only on an existing pull request: a statement with create is refused at
+// intake, before anything is recorded, and a loop never makes a PR creation child.
+func TestReviewLoopCreateRefused(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	r := loopRequest()
+	delete(r.Params, "pr")
+	r.Params["create"] = Object{"title": "Add it", "body": ""}
+	if _, err := j.Add(r, PeerLabel{}, t0); !errors.As(err, new(Refusal)) || err.(Refusal).Code != ReviewLoopPRRequired {
+		t.Fatalf("intake: %v", err)
+	}
+	if pending, _ := j.Pending(t0); len(pending) != 0 {
+		t.Fatal("a refused statement was journaled")
+	}
+	loop, grant := runningLoop(t, j, nil)
+	if _, err := j.AddLoopChild(loop.ID, grant, loopChildRequests()[2], t0); err == nil {
+		t.Fatal("a loop made a PR creation child")
+	}
+}

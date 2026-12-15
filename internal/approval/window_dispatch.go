@@ -174,7 +174,7 @@ func (j *Journal) NextWindowDispatch(at time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if j.stopping || j.window == nil {
+	if j.isStopping() || j.window == nil {
 		return "", nil
 	}
 	if err := j.sweep(wall); err != nil {
@@ -226,7 +226,7 @@ func (j *Journal) LastWindowEnd(at time.Time) (WindowEvent, bool) {
 func (j *Journal) BeginWindowDispatch(f Frozen, at time.Time, acquire func() bool) (View, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping {
+	if j.isStopping() {
 		return View{}, ErrStopping
 	}
 	wall, steady, err := j.sweepWindowClock(at)

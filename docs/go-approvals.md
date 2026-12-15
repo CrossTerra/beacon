@@ -917,8 +917,8 @@ refused.
 from a brief to a reviewed head. **The proposal socket does not accept loops in this build.** It answers every
 `agent.review_loop` proposal with `{"error":"unavailable"}` and records nothing, and `beacon act types` does not
 list it. What is described below is the statement, its intake checks, the freeze, the review page, and the engine
-as far as this build takes it, which tests drive directly: an approved loop prepares its worktrees, builds, opens its
-pull request with `create`, reviews each head and runs fix rounds ([rounds](#rounds)). Its gates are faked at a fixed
+as far as this build takes it, which tests drive directly: an approved loop prepares its worktrees, builds, reviews
+each head and runs fix rounds on an existing pull request ([rounds](#rounds)), and makes no GitHub write. Its gates are faked at a fixed
 pass in this build, which makes no merge: a loop with `include` then [waits](#the-engine).
 
 ### The statement
@@ -926,8 +926,9 @@ pass in this build, which makes no merge: a loop with `include` then [waits](#th
 The proposer sends:
 
 - `repo`, `base` and `branch`;
-- exactly one of `pr` (an open pull request that is not a draft) or `create` (`{title, body}`, for a repository in
-  `github.pr_create_repositories`; the loop only ever opens a ready, non-draft pull request);
+- `pr`, an open pull request that is not a draft. A loop does not open its own pull request in this build: open it
+  first with an ordinary `github.pr.create`, then propose the loop on it. The statement's `create` form
+  (`{title, body}`) stays in the published schema, but intake and freeze refuse it with `pr_required`;
 - `checkout`, a configured checkout with a worktree root;
 - `builder`: `{worktree, create_at, model, prompt}` and `reviewer`: `{worktree, create_at, model}`. Each `worktree`
   is a lowercase name under the checkout's worktree root (`[a-z0-9][a-z0-9._-]{0,99}`; anything else is `invalid`
@@ -959,7 +960,7 @@ provider path segment, compared in lowercase (`review_not_independent`: `anthrop
 `openrouter/anthropic/x` and `anthropic/y`); a model that is not configured (`model_unavailable`); a checkout
 without a worktree root (`worktree_root_unconfigured`); a worktree with `create_at` that already exists
 (`worktree_exists`) or one without it that does not pass the [worktree checks](#run-proposals) (`worktree_missing`
-and the other worktree codes); `create` for a repository that is not listed (`repository_not_configured`); and a
+and the other worktree codes); `create` (`pr_required`); and a
 `pr` that is closed (`not_open`) or a draft (`pr_draft`), read with the GitHub read token. A cap, bound or
 deadline outside its range is `invalid` at its parameter. Intake also refuses: missing or unsafe Git
 (`git_unavailable`); a `branch` that Git would not accept or could read as an option (`invalid` at `/params/branch`); a
@@ -980,8 +981,7 @@ Beacon starts no OpenCode process for a loop before you approve it. Freeze check
 answers: any OpenCode startup loads your OpenCode configuration, whose plugins can run code. A provider refusal is
 detected when the affected model is first used: the builder's at the first build launch, the reviewer's at the
 first review launch. It stops the loop with `model_unavailable` and all subsequent launches. A builder may already
-have pushed, and in `create` mode Beacon may already have opened the pull request, before a reviewer-only refusal
-is found. This replaces an earlier design that checked each model with an OpenCode job before approval.
+have pushed before a reviewer-only refusal is found. This replaces an earlier design that checked each model with an OpenCode job before approval.
 
 ### Review and approval
 
@@ -1024,7 +1024,7 @@ again on replay. A marked proposal needs its own approval: it cannot join a batc
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
 
 Freeze and approval check the active-loop bounds again under the journal lock: at most `active_loops` loops are
-running or need reapproval, one per pull request (or, for `create`, per branch) and one per worktree. A loop holds a worktree by its worktree root's
+running or need reapproval, one per pull request and one per worktree. A loop holds a worktree by its worktree root's
 directory identity, bound at freeze, and its name, so checkouts that share a root hold the same worktrees; and, once
 the worktree exists, by its own directory identity, so another name for a held directory is held too. Because names
 are lowercase, one name is one directory on a case-insensitive file system as well.
@@ -1038,7 +1038,7 @@ is `running` under that approval, its grant. Its engine, which tests drive direc
 1. records the `prepare` step;
 2. creates each worktree the statement gives a `create_at`, and checks the identity of each that already exists
    ([worktrees and Git](#worktrees-and-git));
-3. runs its [rounds](#rounds): `build`, `open_pr` with `create`, then `review` of each head and `fix` rounds, until
+3. runs its [rounds](#rounds): `build`, then `review` of each head and `fix` rounds, until
    a head is approved or the loop stops;
 4. records the `gates` step at the approved head. This build fakes the gates at a fixed pass and records no gate
    reasons. With `off` the loop then ends `approved` at that head; with `include` it holds in its waiting state:
@@ -1063,15 +1063,13 @@ head and comparison reads, use the read token and their own budget of 600 an hou
 Before every launch and before its GitHub write the engine checks every identity again in the same way, and it checks
 them again with the head before accepting the gates' verdict and before ending `approved`.
 
-A loop's children are the proposals it makes for its own steps (runs, its pull request, its merge). Beacon records
+A loop's children are the proposals it makes for its own steps (runs and, in a later build, its merge). Beacon records
 them with the agent `beacon`, no socket peer and the loop's proposal ID, and approves them only through the loop:
 none can be approved, declined or withdrawn on its own, and none is listed in **Needs you**. A child's dispatch
-claim (run permit, PR creation claim, merge start) commits only while the loop grant it was approved under is live
-and before the loop's deadline, whether or not the expiry sweep has run; replay applies the same rule to each start
-and permit. The loop's PR creation claims only through its own durable claim, and its unclear outcome is never read
-back, automatically or with **Read again**.
-An include merge's deadline is no later than the loop's. This build makes run and PR creation children; it makes no
-merge child.
+claim (run permit, merge start) commits only while the loop grant it was approved under is live and before the
+loop's deadline, whether or not the expiry sweep has run; replay applies the same rule to each start and permit.
+An include merge's deadline is no later than the loop's. This build makes only run children: no pull request
+creation child and no merge child.
 
 ### Rounds
 
@@ -1080,7 +1078,7 @@ builder model or the reviewer worktree with the reviewer model. Its prompt is th
 followed by a blank line and the frozen limits text: builder limits for the build and fix runs, review limits for
 every review run, retries included. The prompt is recorded verbatim on the child. Every launch counts toward
 `caps.runs` when its launch permit is claimed, and the journal refuses a permit past the cap; the loop stops with
-`cap_runs` before it would make a run past it. A PR creation is not a launch and does not count.
+`cap_runs` before it would make a run past it.
 
 Expansion fills only the listed placeholders, in one pass, so text inserted for one placeholder is never read as
 another. `{{repo}}`, `{{base}}` and `{{branch}}` come from the statement; `{{pr}}` is the statement's pull request or
@@ -1094,29 +1092,13 @@ block. Data is cut to fit the 32,000-scalar run limit, keeping its start and end
 fills nothing.
 
 - **Build.** The build is pinned to the commit the builder worktree's branch is at (`create_at` when Beacon created
-  the worktree), and its worktree must be on `branch`. Before the first build launch Beacon records the remote head
-  (the pull request's, or the branch's tip before the loop's pull request exists) or that the branch does not exist.
+  the worktree), and its worktree must be on `branch`. Before the first build launch Beacon records the pull
+  request's head.
   After the build it reads the head again and requires GitHub's comparison to say `ahead` both from the pinned commit
   and from that recorded remote head: an unchanged head stops the loop with `build_pushed_nothing`, even when the
   remote was already ahead of the builder's commit, and any other history with `history_rewritten`.
-- **Pull request.** With `create`, the loop opens its pull request through the `github.pr.create` handler, as a child
-  with the frozen title and body, the built head and `draft: false`, after the handler's reads with the read token and
-  its final reads with the write token, which check the write token's own account. Its adoption, read-back and
-  recovery are bypassed: an open pull request for the branch at either read, a 422, an error, or an unclear or lost
-  reply stops the loop with `pr_not_created` and binds nothing, and the result is never read back. The claim is
-  durable on the loop before the `POST`. Only a 201 that matches the pinned draft, comes from the write token's
-  account and carries the pull request's node ID binds it, in one journal frame with the child's result, so a crash
-  never leaves one without the other. A 201 that arrives after **Cancel loop** or the deadline ended the loop is still
-  recorded on the child and the ended loop, which stays ended. This is the loop's only GitHub write in this build, and the only reason it
-  unseals the write token: only a loop with `create` does, at its assertion, after reading the token's own account
-  with the token and requiring the bound write account (`identity_changed` otherwise; at reapproval the loop stops).
-  The token is held in a locked page only until the create attempt and erased right after it, whatever its outcome,
-  or earlier: a watcher armed against the grant's fixed deadline erases it the moment that deadline passes or the
-  service begins shutting down, whatever the engine is doing then, and the page is never installed or copied after
-  either. **Cancel loop** erases it before it stops any run, and a start racing the cancel cannot install it again;
-  the loop's end and a paused advance erase it too. A create that finds the token erased
-  is refused before its `POST` (`pr_not_created`). Everything the engine does in flight, the create included, ends
-  at the deadline. The passkey-derived key is not kept. A loop bound to an existing pull request never unseals the token.
+- **No GitHub write.** The loop never opens, adopts or binds a pull request after freeze and makes no GitHub write
+  in this build. Its assertion unseals no GitHub write token, and the loop never holds one.
 - **Review.** Before every step after the build, the head must still be the one pinned (`head_moved_externally`
   otherwise). Each review is a fresh run in the reviewer worktree detached at the head
   ([worktrees and Git](#worktrees-and-git)); every identity check from the detach to the launch, including the one
@@ -1143,7 +1125,7 @@ When OpenCode's error names a provider refusal of the model (`ProviderModelNotFo
 `ProviderNotFoundError`, `ProviderAuthError` or `ProviderInitError`), the run is recorded as failed with
 `model_unavailable`, even when OpenCode exits 0; at the model's first use, before any run of that role finished in the loop, the loop stops with
 `model_unavailable` and launches nothing more. A reviewer-only refusal is found at the first review, after the build
-pushed and, with `create`, after the pull request was opened.
+pushed.
 
 A loop also stops with `pr_closed`, `pr_merged_elsewhere`, `pr_draft`, `base_changed` or `identity_changed` when a
 check finds the pull request closed, merged, converted to a draft or on another base, or a bound identity
@@ -1212,12 +1194,10 @@ or unconfirmed), or a run the shutdown or restart stopped (`stopped_at_quit`, `s
 stopped before its launch permit, or any failure recorded after the service began shutting down, which marks the
 journal stopping before it stops the reaper) whether that was recorded before or after the loop lapsed, stops the loop for you,
 with no reapproval offer. A run is never continued or relaunched; the loop
-stops with `run_failed` and the code `interrupted`, or with `pr_not_created` for its pull request creation, and you
-can start a new loop. A loop past its deadline at the
-restart ends `expired`; a loop whose pull request creation was claimed with no recorded successful response carrying
-the PR's node ID stops with `pr_not_created`, with no reapproval offer, read-back, binding or retry. At a graceful
-shutdown, while that `POST` may still answer, the loop stops with `run_failed` and `interrupted` instead, and a 201
-that then arrives is recorded on the child and the ended loop.
+stops with `run_failed` and the code `interrupted`, and you can start a new loop. The service marks the journal
+stopping without waiting for journal writes, and a loop run's failure recorded after that carries the interruption
+in its own journal frame, so a crash before the loop's end is recorded still stops the loop at the next start. A loop
+past its deadline at the restart ends `expired`.
 
 **Cancel loop** on the proposal page ends a running loop, or one that needs reapproval, as `declined` (before
 approval it declines the proposal as before). It takes the journal lock every child claim takes, so a claim either

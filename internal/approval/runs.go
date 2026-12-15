@@ -206,7 +206,7 @@ func (j *Journal) ClaimRunDispatch(id string, pgid int, at time.Time) (string, e
 	if !j.healthy() {
 		return "", ErrJournalUnhealthy
 	}
-	if j.stopping {
+	if j.isStopping() {
 		return "", ErrStopping
 	}
 	s := j.states[id]

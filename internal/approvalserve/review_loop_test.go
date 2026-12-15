@@ -60,7 +60,6 @@ type engineStub struct {
 	checked  []string
 	refusal  error
 	statuses []string
-	tokens   []bool
 }
 
 func (e *engineStub) CheckReapproval(_ context.Context, id string) (approval.Frozen, error) {
@@ -68,14 +67,7 @@ func (e *engineStub) CheckReapproval(_ context.Context, id string) (approval.Fro
 	return approval.Frozen{}, e.refusal
 }
 
-// Unlock hands the dispatcher the loop's write token, as the engine's handler does.
-func (e *engineStub) Unlock(*approval.Frozen, []byte) (keychain.Secret, error) {
-	return keychain.FromString("fixture-write")
-}
-
-func (e *engineStub) StartLoop(_ context.Context, id string, write keychain.Secret) {
-	want, _ := keychain.FromString("fixture-write")
-	e.tokens = append(e.tokens, write.Same(want))
+func (e *engineStub) StartLoop(_ context.Context, id string) {
 	v, _, _ := e.j.Get(id, time.Unix(1_800_000_000, 0).UTC())
 	e.statuses = append(e.statuses, v.Status)
 	e.started = append(e.started, id)
@@ -88,8 +80,8 @@ func TestDispatcherStartsTheLoopEngineAfterApproval(t *testing.T) {
 	e := &engineStub{j: j}
 	d := newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.ReviewLoop: e})
 	must(t, d.submit([]approval.Frozen{f}, []byte("cred"), nil, make([]byte, 32), nil))
-	if len(e.started) != 1 || e.statuses[0] != approval.LoopRunning || len(e.checked) != 0 || !e.tokens[0] {
-		t.Fatalf("started %v (%v, write token %v), checked %v", e.started, e.statuses, e.tokens, e.checked)
+	if len(e.started) != 1 || e.statuses[0] != approval.LoopRunning || len(e.checked) != 0 {
+		t.Fatalf("started %v (%v), checked %v", e.started, e.statuses, e.checked)
 	}
 	must(t, j.Close())
 	j, err := approval.OpenJournal(dir, at, "")

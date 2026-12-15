@@ -3,7 +3,6 @@ package approval
 import (
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -63,10 +62,6 @@ type LoopState struct {
 	Reviews                           int64       // readable verdicts that named their pinned head
 	Unreadable                        int64       // unreadable answers for UnreadablePin
 	UnreadablePin                     string
-	PRCreateClaimed                   bool   // the loop's PR creation POST was claimed
-	PRChild                           string // the PR creation child that claimed it
-	PR                                int64
-	PRNode                            string // bound only from the loop's own successful create
 	Outcome, Reason, Error, Native    string
 	EndedAt                           time.Time
 }
@@ -107,11 +102,6 @@ type loopFrame struct {
 	Role      string        `json:"role,omitempty"`
 	Worktree  *LoopWorktree `json:"worktree,omitempty"`
 	Waiting   string        `json:"waiting,omitempty"`
-	PRClaimed bool          `json:"pr_claimed,omitempty"`
-	Child     string        `json:"child,omitempty"` // the PR creation child a claim or binding names
-	Grant     int64         `json:"grant,omitempty"` // the loop grant that child claimed under
-	PR        int64         `json:"pr,omitempty"`
-	PRNode    string        `json:"pr_node,omitempty"`
 	Review    *LoopReview   `json:"review,omitempty"`     // the parsed result of one review run
 	BuildFrom *string       `json:"build_from,omitempty"` // the remote head before the build ("" when absent)
 }
@@ -238,14 +228,14 @@ func (j *Journal) loopRunsLeft(s *proposalState) bool {
 func (j *Journal) LoopLive(id string, grant int64, at time.Time) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.healthy() && !j.stopping && j.loopLive(id, grant, at)
+	return j.healthy() && !j.isStopping() && j.loopLive(id, grant, at)
 }
 
 func (j *Journal) runningLoop(id string, grant int64, at time.Time) (*proposalState, error) {
 	if !j.healthy() {
 		return nil, ErrJournalIO
 	}
-	if j.stopping {
+	if j.isStopping() {
 		return nil, ErrStopping
 	}
 	s := j.states[id]
@@ -370,7 +360,7 @@ func (j *Journal) CancelLoop(id string, at time.Time) (CancelledLoop, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	var out CancelledLoop
-	if j.stopping {
+	if j.isStopping() {
 		return out, ErrStopping
 	}
 	if err := j.sweep(at); err != nil {
@@ -402,8 +392,8 @@ func (j *Journal) CancelLoop(id string, at time.Time) (CancelledLoop, error) {
 }
 
 func (j *Journal) loopChildCheck(parent *proposalState, p Proposal) error {
-	if !p.validLoopChild() {
-		return Invalid("/type")
+	if !p.validLoopChild() || p.Type == PRCreate {
+		return Invalid("/type") // this build's loops never open a pull request (DEC-100)
 	}
 	if p.WhenReady() && p.MergeDeadline().After(parent.ExpiresAt) {
 		return Invalid("/params/deadline") // a loop merge's deadline is no later than the loop's (DEC-107)
@@ -415,34 +405,21 @@ func (j *Journal) loopChildCheck(parent *proposalState, p Proposal) error {
 // own that had not settled: the run is never continued or relaunched (DEC-108).
 const LoopInterrupted = "interrupted"
 
-// lapseLoop applies DEC-108 at a restart: an unresolved PR create stops the loop with
-// pr_not_created and no reapproval offer, a passed deadline ends it, a child that had not settled
-// stops it (a run with run_failed and the code interrupted, a PR creation with pr_not_created), and
-// otherwise it needs a fresh assertion. No authority survives.
+// lapseLoop applies DEC-108 at a restart: a passed deadline ends the loop, a child that had not
+// settled stops it with run_failed and the code interrupted and no reapproval offer, and otherwise
+// it needs a fresh assertion. No authority survives.
 func (j *Journal) lapseLoop(s *proposalState, at time.Time) error {
 	l := s.LoopState
 	stopped := func(reason, code string) error {
 		return j.endLoop(s, LoopEnd{Outcome: "stopped", Reason: reason, Error: code, Head: l.Head}, at)
 	}
-	switch {
-	case l.PRCreateClaimed && l.PRNode == "" && j.stopping:
-		// A graceful shutdown stops the loop while its claimed POST may still answer: the reason
-		// says only that the shutdown interrupted it, and a 201 that arrives is recorded as well.
-		return stopped("run_failed", LoopInterrupted)
-	case l.PRCreateClaimed && l.PRNode == "":
-		return stopped("pr_not_created", "")
-	case !at.Before(s.ExpiresAt):
+	if !at.Before(s.ExpiresAt) {
 		return j.endLoop(s, LoopEnd{Outcome: "expired", Reason: "deadline", Head: l.Head}, at)
 	}
 	for _, id := range l.Children {
-		c := j.states[id]
-		if c == nil || loopChildSettled(c) {
-			continue
+		if c := j.states[id]; c != nil && !loopChildSettled(c) {
+			return stopped("run_failed", LoopInterrupted)
 		}
-		if c.Type == PRCreate {
-			return stopped("pr_not_created", "")
-		}
-		return stopped("run_failed", LoopInterrupted)
 	}
 	return j.transition(s.ID, "needs_reapproval", LoopRestart, at)
 }
@@ -495,7 +472,7 @@ func (j *Journal) AddLoopChild(loopID string, grant int64, r Request, at time.Ti
 func (j *Journal) ApproveLoopChild(f Frozen, grant int64, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping {
+	if j.isStopping() {
 		return ErrStopping
 	}
 	if err := j.sweep(at); err != nil {
@@ -518,92 +495,19 @@ func (j *Journal) ApproveLoopChild(f Frozen, grant int64, at time.Time) error {
 	return j.action(frame{ID: f.ID, Kind: "approved", Frozen: &bound, LoopGrant: grant}, at)
 }
 
-// ClaimLoopPRCreate is the loop's PR creation claim: durable on the loop before the POST, and
-// only while the loop's grant is live. After it, only a recorded successful response carrying
-// the PR node ID binds the PR; anything else, including a restart, stops the loop.
-func (j *Journal) ClaimLoopPRCreate(id string, at time.Time) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	s := j.states[id]
-	if s == nil || s.Type != PRCreate || s.Loop == "" || !j.dispatchable(s) || !j.loopChildLive(s, at) {
-		return ErrTransition
-	}
-	parent, claim := j.states[s.Loop], &loopFrame{PRClaimed: true, Child: id, Grant: s.loopGrant}
-	if !j.loopLocalAllowed(parent, claim, at) {
-		return ErrTransition
-	}
-	if err := j.commit(frame{Kind: "loop_local", ID: parent.ID, At: at.UnixMilli(), Loop: claim}); err != nil {
-		return err
-	}
-	s.dispatched = true
-	j.notify()
-	return nil
-}
-
-// RecordLoopPRCreated binds the PR the loop's own create opened, from its successful response, in
-// one frame with the create child's result, so neither is ever recorded without the other. It is
-// recorded for a claimed POST even after the loop ended while the POST was in flight; that never
-// reopens the loop.
-func (j *Journal) RecordLoopPRCreated(id string, number int64, node string, result Result, at time.Time) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	s := j.states[id]
-	if s == nil || s.Type != PRCreate || s.Loop == "" || s.Status != "started" || !s.dispatched {
-		return ErrTransition
-	}
-	e := frame{Kind: "executed", ID: id, Result: &result, Loop: &loopFrame{PR: number, PRNode: node, Child: id}}
-	if !j.loopPRBindingAllowed(s, e) {
-		return ErrTransition
-	}
-	if err := result.check(s.Type); err != nil {
-		return err
-	}
-	return j.action(e, at)
-}
-
-// loopPRBindingAllowed checks a create child's result frame that binds its loop's PR: a result
-// confirmed by the reply, for that PR number, and a binding the loop accepts.
-func (j *Journal) loopPRBindingAllowed(s *proposalState, e frame) bool {
-	r, l := e.Result, e.Loop
-	if s == nil || s.Type != PRCreate || s.Loop == "" || e.Kind != "executed" || r == nil || l == nil || l.Child != s.ID ||
-		r.ConfirmedBy != "reply" || r.Text != PRCreated || r.Error != "" || !validPRCreateResult(s, *r) ||
-		r.Native != "github:pr:"+strings.ToLower(text(s.Params, "repo"))+"#"+strconv.FormatInt(l.PR, 10) {
-		return false
-	}
-	parent := j.states[s.Loop]
-	if parent != nil && parent.Type == ReviewLoop && parent.Status == LoopEnded && parent.LoopState != nil {
-		// Cancel loop or the deadline won the lock while the claimed POST was in flight: its 201
-		// is still recorded as a fact, on the child and the ended loop, and nothing more runs.
-		st := parent.LoopState
-		return l.Step == nil && l.End == nil && l.Worktree == nil && l.Role == "" && l.Waiting == "" && !l.PRClaimed && l.Grant == 0 &&
-			l.Review == nil && l.BuildFrom == nil && st.PRCreateClaimed && st.PRNode == "" && l.Child == st.PRChild && s.dispatched &&
-			l.PR > 0 && l.PR <= 1<<31-1 && githubNodeID.matches(l.PRNode)
-	}
-	return j.loopLocalAllowed(parent, l, time.UnixMilli(e.At))
-}
-
-// foldLoopPRBinding applies the binding a create child's result carries to its loop.
-func (j *Journal) foldLoopPRBinding(s *proposalState, l *loopFrame) {
-	parent := j.states[s.Loop]
-	parent.LoopState.PR, parent.LoopState.PRNode = l.PR, l.PRNode
-	parent.Version++
-}
-
 // loopLocalAllowed checks one local engine fact against the journal without applying it, live and
-// on replay alike. Each worktree role is recorded once as creating and once as created. The PR is
-// claimed once, by a started PR creation child of this loop under the loop's live grant before its
-// deadline, and bound once, only for that claimed child.
+// on replay alike. Each worktree role is recorded once as creating and once as created.
 func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time) bool {
 	if s == nil || s.Type != ReviewLoop || s.Status != LoopRunning || s.LoopState == nil || l == nil || l.Step != nil || l.End != nil {
 		return false
 	}
 	st, set := s.LoopState, 0
-	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.PRClaimed, l.PR != 0 || l.PRNode != "", l.Review != nil, l.BuildFrom != nil} {
+	for _, present := range []bool{l.Worktree != nil, l.Waiting != "", l.Review != nil, l.BuildFrom != nil} {
 		if present {
 			set++
 		}
 	}
-	if set != 1 || l.Worktree == nil && l.Role != "" || !l.PRClaimed && l.Grant != 0 || l.Child != "" && !l.PRClaimed && l.PRNode == "" {
+	if set != 1 || l.Worktree == nil && l.Role != "" {
 		return false
 	}
 	switch {
@@ -630,21 +534,13 @@ func (j *Journal) loopLocalAllowed(s *proposalState, l *loopFrame, at time.Time)
 		c := j.states[l.Review.Child]
 		return l.Review.valid() && c != nil && c.Type == Run && c.Loop == s.ID && c.Status == "executed" &&
 			slices.Contains(st.StepChildren, c.ID) && l.Review.Pin == st.Head && (st.Review == nil || st.Review.Child != l.Review.Child)
-	case l.PRClaimed:
-		_, create := s.Params["create"]
-		c := j.states[l.Child]
-		return create && !st.PRCreateClaimed && c != nil && c.Type == PRCreate && c.Loop == s.ID && c.Status == "started" &&
-			!c.dispatched && l.Grant != 0 && c.loopGrant == l.Grant && j.loopLive(s.ID, l.Grant, at)
 	}
-	c := j.states[l.Child]
-	return st.PRCreateClaimed && st.PRNode == "" && l.Child == st.PRChild && c != nil && c.Status == "started" && c.dispatched &&
-		l.PR > 0 && l.PR <= 1<<31-1 && githubNodeID.matches(l.PRNode)
+	return false
 }
 
 // foldLoopLocal applies one local engine fact.
 func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
-	// A PR binding is never a local fact on its own: it rides on the create child's result.
-	if e.Seq != 0 || e.Nonce != "" || e.Loop == nil || e.Loop.PR != 0 || e.Loop.PRNode != "" || !j.loopLocalAllowed(s, e.Loop, time.UnixMilli(e.At)) {
+	if e.Seq != 0 || e.Nonce != "" || !j.loopLocalAllowed(s, e.Loop, time.UnixMilli(e.At)) {
 		return false
 	}
 	l, st := e.Loop, s.LoopState
@@ -658,7 +554,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		st.Waiting = l.Waiting
 	case l.BuildFrom != nil:
 		st.BuildFrom, st.BuildFromRead = *l.BuildFrom, true
-	case l.Review != nil:
+	default:
 		st.Review = l.Review.clone()
 		switch {
 		case l.Review.Unreadable && st.UnreadablePin == l.Review.Pin:
@@ -668,9 +564,6 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 		case !l.Review.Mismatched():
 			st.Reviews, st.Findings = st.Reviews+1, l.Review.Findings
 		}
-	default:
-		st.PRCreateClaimed, st.PRChild = true, l.Child
-		j.states[l.Child].dispatched = true // the claimed POST is never claimed again
 	}
 	s.Version++
 	return true
@@ -679,7 +572,7 @@ func (j *Journal) foldLoopLocal(e frame, s *proposalState) bool {
 // foldLoopRecord applies a loop_step or loop_ended frame.
 func (j *Journal) foldLoopRecord(e frame, s *proposalState) bool {
 	if s == nil || s.Type != ReviewLoop || e.Loop == nil || e.Loop.Worktree != nil || e.Loop.Role != "" || e.Loop.Waiting != "" ||
-		e.Loop.PRClaimed || e.Loop.PR != 0 || e.Loop.PRNode != "" || e.Loop.Child != "" || e.Loop.Review != nil || e.Loop.BuildFrom != nil || e.Loop.Grant != 0 || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
+		e.Loop.Review != nil || e.Loop.BuildFrom != nil || e.Reason != "" || e.Result != nil || e.Frozen != nil || e.Gates != nil {
 		return false
 	}
 	st := s.LoopState
@@ -782,9 +675,6 @@ func (j *Journal) RecentLoops(at time.Time, period time.Duration) ([]LoopSummary
 			continue
 		}
 		pr, _ := s.Params["pr"].(int64)
-		if pr == 0 {
-			pr = l.PR
-		}
 		changed := s.approvedAt
 		if n := len(s.incomingSteps); n != 0 {
 			changed = s.incomingSteps[n-1].At

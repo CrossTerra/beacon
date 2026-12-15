@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -19,7 +17,7 @@ import (
 // The review loop engine (phase 17). The journal is the state machine: each transition is a
 // frame committed before its effect. A loop advances through prepare, which creates and checks its
 // worktrees, then its rounds (review_loop_rounds.go). Gates are faked at a fixed pass in this
-// build, which makes no merge: an include loop holds once its head is approved.
+// build, which makes no GitHub write: an include loop holds once its head is approved.
 
 // loopIdentity is what the GitHub identities a loop statement binds read now.
 type loopIdentity struct {
@@ -60,14 +58,9 @@ type loopEngine struct {
 	// fakes.
 	gates func(ctx context.Context, head string) (loopStop, error)
 
-	now      func() time.Time
-	shutdown chan struct{} // closed when the service begins shutting down
-	stopOnce sync.Once
-
 	mu      sync.Mutex
 	workers map[string]context.CancelFunc
 	holds   map[string]*reviewerHold
-	tokens  map[string]*heldToken // the write token of a loop still to create its pull request
 	group   sync.WaitGroup
 }
 
@@ -88,22 +81,17 @@ func (h *ReviewLoopHandler) engine(j *approval.Journal, git gitRunner) {
 			case <-t.C:
 				return true
 			}
-		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}, tokens: map[string]*heldToken{}, now: h.now, shutdown: make(chan struct{})}
+		}, workers: map[string]context.CancelFunc{}, holds: map[string]*reviewerHold{}}
 	h.loop.launch = func(ctx context.Context, v approval.View) error { return h.runs.Run(ctx, j, v, keychain.Secret{}) }
 	h.intakeGit = git // the read-only partial-clone check is the only Git intake runs
 	j.SetActiveLoopLimit(h.runs.settings.ActiveLoopLimit())
 }
 
-// StartLoop advances an approved loop in the background. A loop that will create its pull request
-// receives the GitHub write token its assertion unsealed and holds it in a locked page only until
-// that create attempt; the caller clears its own copy.
-func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keychain.Secret) {
+// StartLoop advances an approved loop in the background.
+func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string) {
 	e := h.loop
 	if e == nil {
 		return
-	}
-	if v, _, err := e.journal.Get(id, h.now()); err == nil && v.Status == approval.LoopRunning && v.Frozen != nil {
-		e.holdToken(id, v.Frozen.Version, write, v.ExpiresAt)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	e.mu.Lock()
@@ -127,30 +115,10 @@ func (h *ReviewLoopHandler) StartLoop(ctx context.Context, id string, write keyc
 	}()
 }
 
-// BeginShutdown is called when the service begins shutting down, before its journal shuts down:
-// every loop's write token is erased at once, and none is installed or copied after it.
-func (h *ReviewLoopHandler) BeginShutdown() {
-	if h.loop != nil {
-		h.loop.stopOnce.Do(func() { close(h.loop.shutdown) })
-		h.loop.mu.Lock()
-		ids := slices.Collect(maps.Keys(h.loop.tokens))
-		h.loop.mu.Unlock()
-		for _, id := range ids {
-			h.loop.dropToken(id)
-		}
-	}
-}
-
-// Wait returns once every background advance has returned, and erases any write token left.
+// Wait returns once every background advance has returned.
 func (h *ReviewLoopHandler) Wait() {
 	if h.loop != nil {
 		h.loop.group.Wait()
-		h.loop.mu.Lock()
-		ids := slices.Collect(maps.Keys(h.loop.tokens))
-		h.loop.mu.Unlock()
-		for _, id := range ids {
-			h.loop.dropToken(id)
-		}
 	}
 }
 
@@ -165,9 +133,6 @@ func (h *ReviewLoopHandler) Cancel(id string) error {
 	if err != nil {
 		return err
 	}
-	// Erase the write token before waiting on any stop reply; an install racing this cancel either
-	// happened first and is erased here, or sees the loop ended and refuses.
-	e.dropToken(id)
 	for _, run := range cancelled.Runs {
 		_ = e.stopRun(run)
 	}
@@ -205,10 +170,6 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if e == nil {
 		return approval.ErrTransition
 	}
-	// The write token never outlives an advance, whatever ends it, the first journal read included:
-	// it ends at the create attempt, or here when the loop ends, stops, is cancelled, reaches its
-	// deadline, pauses or the service shuts down.
-	defer e.dropToken(id)
 	v, _, err := e.journal.Get(id, h.now())
 	if err != nil {
 		return err
@@ -216,8 +177,7 @@ func (h *ReviewLoopHandler) Advance(ctx context.Context, id string) error {
 	if v.Type != approval.ReviewLoop || v.Status != approval.LoopRunning || v.Frozen == nil || v.LoopState == nil || v.Frozen.Directories == nil {
 		return nil
 	}
-	// Everything the advance does in flight, the PR creation with the write token included, ends at
-	// the grant's deadline as well as at cancellation.
+	// Everything the advance does in flight ends at the grant's deadline as well as at cancellation.
 	ctx, cancel := context.WithTimeout(ctx, v.ExpiresAt.Sub(h.now()))
 	defer cancel()
 	target, err := h.runs.target(approval.Object{"checkout": v.Frozen.Params["checkout"]})
@@ -549,7 +509,7 @@ func (r *loopRun) checkIdentities(ctx context.Context) (loopStop, error) {
 		return stop, err
 	}
 	r.seen = seen
-	if r.pin != "" && r.prBound() && seen.head != r.pin {
+	if r.pin != "" && seen.head != r.pin {
 		return loopStop{reason: "head_moved_externally"}, nil
 	}
 	return r.checkDirectories(), nil
@@ -617,11 +577,7 @@ func (r *loopRun) checkDirectories() loopStop {
 // the deadline.
 func (h *ReviewLoopHandler) checkGitHub(ctx context.Context, e *loopEngine, f *approval.Frozen, state *approval.LoopState, retry bool) (loopIdentity, loopStop, error) {
 	params := approval.CloneParams(f.Params)
-	_, create := params["create"]
 	wantPR, _ := f.Destination["pr_node"].(string)
-	if create && state.PRNode != "" {
-		params["pr"], wantPR = state.PR, state.PRNode
-	}
 	deadline, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(f.Params["deadline"]))
 	read, _ := f.Destination["read_account"].(int64)
 	write, _ := f.Destination["write_account"].(int64)

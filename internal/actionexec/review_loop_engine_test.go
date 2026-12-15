@@ -202,8 +202,8 @@ func (f *loopFixture) push() string {
 	return head
 }
 
-// approve records and approves a loop with builder.create_at at the checkout's HEAD, and hands the
-// engine the write token the assertion unlocked.
+// approve records and approves a loop with builder.create_at at the checkout's HEAD. The assertion
+// unseals no write token.
 func (f *loopFixture) approve(j *approval.Journal, change func(approval.Object)) (approval.Proposal, int64) {
 	f.t.Helper()
 	params := loopStatement()
@@ -217,12 +217,10 @@ func (f *loopFixture) approve(j *approval.Journal, change func(approval.Object))
 	checkWorktreeFixture(f.t, err)
 	fr, err := resolved.FreezeLoop(p, "", "")
 	checkWorktreeFixture(f.t, err)
-	write, err := f.h.Unlock(&fr, make([]byte, 32))
-	checkWorktreeFixture(f.t, err)
-	defer write.Clear()
+	if write, err := f.h.Unlock(&fr, make([]byte, 32)); err != nil || !write.Empty() {
+		f.t.Fatalf("the loop's assertion unsealed a credential: %v", err)
+	}
 	checkWorktreeFixture(f.t, j.ApproveAll([]approval.Frozen{fr}, []byte("fixture-assertion"), nil, f.clock()))
-	v := f.view(j, p.ID)
-	f.h.loop.holdToken(p.ID, v.Frozen.Version, write, v.ExpiresAt)
 	return f.view(j, p.ID).Proposal, f.view(j, p.ID).Frozen.Version
 }
 
@@ -971,22 +969,10 @@ func TestReviewLoopTokenNeverOnDisk(t *testing.T) {
 	checkWorktreeFixture(t, err)
 	t.Cleanup(func() { j.Close() })
 	f.engine(j)
-	loop, _ := f.approve(j, createMode)
-	f.h.loop.mu.Lock()
-	held := f.h.loop.tokens[loop.ID]
-	f.h.loop.mu.Unlock()
-	if held == nil {
-		t.Fatal("the loop holds no write token")
-	}
+	loop, _ := f.approve(j, func(o approval.Object) { o["merge"] = approval.Object{"mode": "off"} })
 	f.advance(loop.ID)
-	if v := f.view(j, loop.ID); v.LoopState.Outcome != "approved" || !slices.Contains(f.writes, "POST /repos/acme/created/pulls") {
-		t.Fatalf("loop: %+v, writes %v", v.LoopState, f.writes)
-	}
-	f.h.loop.mu.Lock()
-	_, kept := f.h.loop.tokens[loop.ID]
-	f.h.loop.mu.Unlock()
-	if kept {
-		t.Fatal("an ended loop kept its write token")
+	if v := f.view(j, loop.ID); v.LoopState.Outcome != "approved" || len(f.writes) != 0 || f.unsealed != 0 {
+		t.Fatalf("loop: %+v, writes %v, write token unsealed %d times", v.LoopState, f.writes, f.unsealed)
 	}
 	for _, root := range []string{dir, f.root} {
 		checkWorktreeFixture(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -1000,14 +986,6 @@ func TestReviewLoopTokenNeverOnDisk(t *testing.T) {
 			return nil
 		}))
 	}
-}
-
-// createMode makes a statement open its own pull request, in a repository the settings allow.
-func createMode(o approval.Object) {
-	delete(o, "pr")
-	o["repo"] = "Acme/Created"
-	o["create"] = approval.Object{"title": "Add it", "body": ""}
-	o["merge"] = approval.Object{"mode": "off"}
 }
 
 // An unavailable GitHub read neither stops nor advances the loop: the engine reads again every 30

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,6 +70,9 @@ type frame struct {
 	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
 	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
 	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
+	// Interrupted marks a loop run's failure recorded after the service began shutting down: the
+	// shutdown caused it, and replay keeps that classification.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 
 // View is a detached snapshot of a proposal and any previously committed approval.
@@ -144,6 +148,7 @@ type Journal struct {
 	delivered               int64
 	draining                sync.Mutex
 	stopping                bool
+	stopRequested           atomic.Bool // BeginShutdown's mark, published without the lock
 	failed                  bool
 	frameIndex              int // committed disk frames after the header, including batch markers
 	passkeys                passkeyScan
@@ -431,11 +436,20 @@ func (j *Journal) commit(e frame) error {
 
 func (j *Journal) action(e frame, at time.Time) error {
 	e.Seq, e.Nonce, e.At = j.lastSeq+1, j.hooks.nonce(), at.UnixMilli()
+	if s := j.states[e.ID]; j.isStopping() && interruptibleFailure(s, e) {
+		e.Interrupted = true // persisted with the failure, so replay keeps it
+	}
 	if err := j.commit(e); err != nil {
 		return err
 	}
 	j.notify()
 	return nil
+}
+
+// interruptibleFailure reports whether e records a failure of a loop's run: the only frame that
+// carries Interrupted.
+func interruptibleFailure(s *proposalState, e frame) bool {
+	return s != nil && s.Type == Run && s.Loop != "" && (e.Kind == "failed" || e.Kind == string(RunnerFailed))
 }
 
 func (j *Journal) transition(id, kind, reason string, at time.Time) error {
@@ -489,7 +503,7 @@ func decisionAssertionKind(kind string) bool {
 func (j *Journal) RecordDecisionAssertion(kind string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !decisionAssertionKind(kind) || !j.healthy() || j.stopping || !j.passkeys.active() {
+	if !decisionAssertionKind(kind) || !j.healthy() || j.isStopping() || !j.passkeys.active() {
 		return ErrTransition
 	}
 	return j.commit(frame{Kind: "decision_asserted", At: at.UnixMilli(), Note: kind})
@@ -498,7 +512,7 @@ func (j *Journal) RecordDecisionAssertion(kind string, at time.Time) error {
 func (j *Journal) recordPresenceAttempt(kind string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.healthy() || j.stopping || !j.passkeys.active() {
+	if !j.healthy() || j.isStopping() || !j.passkeys.active() {
 		return ErrTransition
 	}
 	return j.commit(frame{Kind: kind, At: at.UnixMilli()})
@@ -515,7 +529,7 @@ func EnrollPasskey(dir string, resetIndex int, at time.Time, sealed []byte, publ
 	j := v.(*Journal)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.healthy() || j.stopping {
+	if !j.healthy() || j.isStopping() {
 		return ErrJournalUnhealthy
 	}
 	if j.passkeys.active() || resetIndex != j.passkeys.resetIndex {
@@ -541,7 +555,7 @@ func CheckPasskeyVault(dir string, hash []byte, at time.Time) (bool, error) {
 	j := v.(*Journal)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if !j.healthy() || j.stopping {
+	if !j.healthy() || j.isStopping() {
 		return false, ErrJournalUnhealthy
 	}
 	if !j.passkeys.active() {
@@ -679,7 +693,7 @@ func (j *Journal) add(p Proposal) (Proposal, error) {
 }
 
 func (j *Journal) addLocked(p Proposal) (Proposal, error) {
-	if j.stopping {
+	if j.isStopping() {
 		return Proposal{}, ErrStopping
 	}
 	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
@@ -823,7 +837,7 @@ func (j *Journal) Withdraw(id, runID string, at time.Time) (Proposal, error) {
 	if s == nil || s.Peer.RunID != runID {
 		return Proposal{}, ErrNotFound
 	}
-	if j.stopping || !s.IndividuallyApprovable() || s.Type == ReviewLoop && s.Status != "pending" {
+	if j.isStopping() || !s.IndividuallyApprovable() || s.Type == ReviewLoop && s.Status != "pending" {
 		return Proposal{}, ErrTransition
 	}
 	if err := j.transition(id, "withdrawn", "proposer_withdrew", at); err != nil {
@@ -843,7 +857,7 @@ func (j *Journal) DeclineVersion(id, note string, version int64, at time.Time) e
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping {
+	if j.isStopping() {
 		return ErrStopping
 	}
 	if err := j.sweep(at); err != nil {
@@ -906,7 +920,7 @@ func (j *Journal) ApproveAll(items []Frozen, credentialID, batchChallenge []byte
 
 // Check eligibility for new approvals. Replay still accepts decisions committed under older policy.
 func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []byte, at time.Time, window bool) ([]frame, error) {
-	if j.stopping {
+	if j.isStopping() {
 		return nil, ErrStopping
 	}
 	seen := map[string]bool{}
@@ -1048,7 +1062,7 @@ func (j *Journal) StartAsserted(id string, at time.Time) (View, error) {
 func (j *Journal) start(id string, at time.Time, asserted bool) (View, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping {
+	if j.isStopping() {
 		return View{}, ErrStopping
 	}
 	if err := j.require(id, "approved", at); err != nil {
@@ -1122,7 +1136,7 @@ func (j *Journal) FailUnclaimed(id string, result Result, at time.Time) error {
 }
 
 func (j *Journal) dispatchable(s *proposalState) bool {
-	if !j.healthy() || j.stopping || s == nil || s.Status != "started" || s.dispatched {
+	if !j.healthy() || j.isStopping() || s == nil || s.Status != "started" || s.dispatched {
 		return false
 	}
 	if s.Loop != "" {
@@ -1179,7 +1193,7 @@ func (j *Journal) ResumeRulesAfterLock(id string, at time.Time) (View, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	s := j.states[id]
-	if j.stopping || s == nil || s.Status != "outcome_unknown" || !s.RulesWaitingForLock || at.Before(s.UnknownAt) {
+	if j.isStopping() || s == nil || s.Status != "outcome_unknown" || !s.RulesWaitingForLock || at.Before(s.UnknownAt) {
 		return View{}, ErrTransition
 	}
 	if err := j.transition(id, "started", rulesSetupLockWait, at); err != nil {
@@ -1224,15 +1238,20 @@ func (j *Journal) SetResult(id string, result Result, at time.Time) error {
 }
 
 // BeginShutdown marks the journal stopping when the service begins shutting down, before it stops
-// the reaper and its runs: a loop run that fails from then on counts as interrupted by the
-// shutdown, whatever its failure says or when its loop lapses. Shutdown follows.
+// the reaper and its runs. It publishes the mark without the journal lock, so a stalled journal
+// write never delays stopping the reaper. A loop run that fails from then on is recorded as
+// interrupted by the shutdown, whatever its failure says or when its loop lapses. Shutdown follows
+// and drains under the lock.
 func (j *Journal) BeginShutdown() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.stopping = true
+	j.stopRequested.Store(true)
 }
 
+// isStopping reports whether the journal is stopping: the service began shutting down, or
+// Shutdown ran.
+func (j *Journal) isStopping() bool { return j.stopping || j.stopRequested.Load() }
+
 func (j *Journal) Shutdown(at time.Time) error {
+	j.stopRequested.Store(true)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.stopping = true
@@ -1346,8 +1365,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.StartNonce != "" || e.WindowPart || e.Window != nil && e.Kind != "window_opened" || e.LimitBoot != "" || e.LimitUptime != 0 {
 		return false
 	}
-	// A loop's PR binding rides only on its create child's result frame (loopPRBindingAllowed).
-	if e.Loop != nil && !loopFrameKind(e.Kind) && e.Kind != "executed" || e.Loop == nil && loopFrameKind(e.Kind) || e.LoopGrant != 0 && e.Kind != "approved" {
+	if e.Loop != nil && !loopFrameKind(e.Kind) || e.Loop == nil && loopFrameKind(e.Kind) || e.LoopGrant != 0 && e.Kind != "approved" {
+		return false
+	}
+	if e.Interrupted && !interruptibleFailure(j.states[e.ID], e) {
 		return false
 	}
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
@@ -1461,14 +1482,8 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 	} else {
-		if e.Loop != nil && !j.loopPRBindingAllowed(s, e) {
-			return false
-		}
 		if s == nil || !foldTransition(s, e) {
 			return false
-		}
-		if e.Loop != nil {
-			j.foldLoopPRBinding(s, e.Loop)
 		}
 		if e.Kind == "approved" {
 			// A loop child is approved only through its live loop; nothing else carries a loop grant.
@@ -1512,7 +1527,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		s.incomingSteps = append(s.incomingSteps, IncomingStep{State: s.Status, At: time.UnixMilli(e.At).UTC()})
 		s.incomingSeq = e.Seq
 	}
-	if j.stopping && s.Type == Run && s.Loop != "" && (e.Kind == "failed" || e.Kind == string(RunnerFailed)) {
+	if e.Interrupted {
 		s.failedStopping = true // the shutdown caused it, whatever was recorded first
 	}
 	if s.Type == Run && e.Kind != string(RunnerClosed) {
@@ -1587,7 +1602,7 @@ func scanPasskeys(dir string) (passkeyScan, error) {
 		j := v.(*Journal)
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if !j.healthy() || j.stopping {
+		if !j.healthy() || j.isStopping() {
 			return passkeyScan{}, ErrJournalUnhealthy
 		}
 		return j.passkeys, nil

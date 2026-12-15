@@ -96,7 +96,7 @@ type WindowGuard struct {
 func (j *Journal) ApproveWindow(items []Frozen, credentialID, challenge []byte, at time.Time, grant WindowGrant, destroy func(), guard WindowGuard) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.stopping || !j.passkeys.active() || len(credentialID) == 0 || len(challenge) != sha256.Size || len(items) > ApproveAllLimit {
+	if j.isStopping() || !j.passkeys.active() || len(credentialID) == 0 || len(challenge) != sha256.Size || len(items) > ApproveAllLimit {
 		return ErrTransition
 	}
 	if !j.healthy() {
