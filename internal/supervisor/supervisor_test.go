@@ -175,6 +175,13 @@ func TestBadReplyFailsClosed(t *testing.T) {
 	}
 }
 
+// Bounds for waitStopped: how long the kernel may take to report the reaper
+// stopped, and how often to ask.
+const (
+	reaperStopWait = 5 * time.Second
+	reaperStopPoll = time.Millisecond
+)
+
 func TestWedgedReaperEventuallyExits(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("supervisor refuses to run as root")
@@ -197,6 +204,9 @@ func TestWedgedReaperEventuallyExits(t *testing.T) {
 	if err := s.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
+	// kill returns before every reaper thread has stopped; one still running
+	// could answer the call below. Wait for the kernel's stop report.
+	waitStopped(t, s.cmd.Process.Pid)
 	if _, err := s.Attribute(os.Getpid()); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("first call: %v", err)
 	}
