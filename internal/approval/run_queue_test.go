@@ -131,7 +131,7 @@ func TestRunContinuationRefusesEarlyOnlyWhenFinal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := continuing(tc.prior, tc.checkout)
-			if got := refusalCodeOf(j.CheckRunContinuation(params)); got != tc.intake {
+			if got := refusalCodeOf(j.CheckRunContinuation(params, PeerLabel{})); got != tc.intake {
 				t.Fatalf("intake = %q, want %q", got, tc.intake)
 			}
 			_, _, _, err := j.RunContinuation(params, "x")
@@ -169,7 +169,7 @@ func TestQueuedApprovedRunWaitsForItsCheckout(t *testing.T) {
 	if err := j.QueueApprovedRun(p.ID, holder.ID, t0); !errors.Is(err, ErrTransition) {
 		t.Fatal("a pending run was queued as approved")
 	}
-	for _, x := range []Proposal{p, q, r} {
+	for _, x := range []Proposal{p, q} {
 		must(t, j.ApproveAll([]Frozen{freeze(t, x, "")}, []byte("fixture-assertion"), nil, t0))
 		must(t, j.QueueApprovedRun(x.ID, holder.ID, t0))
 	}
@@ -178,11 +178,10 @@ func TestQueuedApprovedRunWaitsForItsCheckout(t *testing.T) {
 	if w := v.CheckoutWait; w == nil || !w.Approved || w.Holder != holder.ID || w.HolderRunner != holder.RunnerID {
 		t.Fatalf("queued state: %+v", v.CheckoutWait)
 	}
-	if queued := j.QueuedRuns(); len(queued) != 3 || queued[0].ID != p.ID {
+	if queued := j.QueuedRuns(); len(queued) != 2 || queued[0].ID != p.ID {
 		t.Fatalf("queued runs: %d", len(queued))
 	}
-	// Waiting is not limited by the ten-minute start window, only by the proposal's expiry.
-	later := t0.Add(time.Hour)
+	later := t0.Add(9 * time.Minute)
 	status(t, j, p.ID, later, "approved")
 	if _, err := j.StartAsserted(p.ID, later); err != nil {
 		t.Fatalf("a queued run could not start once its checkout was free: %v", err)
@@ -194,12 +193,17 @@ func TestQueuedApprovedRunWaitsForItsCheckout(t *testing.T) {
 	if err := j.CancelQueuedRun(p.ID, 0, later); !errors.Is(err, ErrTransition) {
 		t.Fatal("a started run was cancelled as queued")
 	}
-	if v := status(t, j, r.ID, r.ExpiresAt, "expired"); v.TransitionReason != "proposal_expired" {
+	nearExpiry := r.ExpiresAt.Add(-time.Minute)
+	must(t, j.ApproveAll([]Frozen{freeze(t, r, "")}, []byte("fixture-assertion"), nil, nearExpiry))
+	must(t, j.QueueApprovedRun(r.ID, holder.ID, nearExpiry))
+	if v := status(t, j, r.ID, r.ExpiresAt, "expired"); v.TransitionReason != "proposal_expired" || !v.QueuedRunExpired() {
 		t.Fatalf("a queued run outlived its proposal: %q", v.TransitionReason)
 	}
 
 	// A restart restores no queue or authority: replay accepts the queue frames and expires the rest.
-	s := put(t, j, runRequest())
+	later = r.ExpiresAt.Add(time.Second)
+	s, err := j.Add(runRequest(), PeerLabel{}, later)
+	must(t, err)
 	must(t, j.ApproveAll([]Frozen{freeze(t, s, "")}, []byte("fixture-assertion"), nil, later))
 	must(t, j.QueueApprovedRun(s.ID, holder.ID, later))
 	must(t, j.Close())
@@ -208,4 +212,47 @@ func TestQueuedApprovedRunWaitsForItsCheckout(t *testing.T) {
 		t.Fatalf("restart kept a queued approval: %q", v.TransitionReason)
 	}
 	status(t, j, q.ID, later, "expired")
+}
+
+func TestQueuedRunStartWindowDelivery(t *testing.T) {
+	j := open(t, scratch(t), t0)
+	onTime, late := put(t, j, runRequest()), put(t, j, runRequest())
+	for _, p := range []Proposal{onTime, late} {
+		must(t, j.ApproveAll([]Frozen{freeze(t, p, "")}, []byte("fixture-assertion"), nil, t0))
+		must(t, j.QueueApprovedRun(p.ID, "", t0))
+	}
+	boundary := t0.Add(10 * time.Minute)
+	_, err := j.StartAsserted(onTime.ID, boundary)
+	must(t, err)
+	if _, err := j.StartAsserted(late.ID, boundary.Add(time.Millisecond)); !errors.Is(err, ErrTransition) {
+		t.Fatalf("start past the window: %v", err)
+	}
+	v := status(t, j, late.ID, boundary.Add(time.Second), "expired")
+	if v.TransitionReason != StartWindowPassed || !v.QueuedRunExpired() || !v.StartedAt.IsZero() {
+		t.Fatalf("late run did not expire before start: %+v", v)
+	}
+	// Delivery is still live after the late run expires: the next proposal, approval and start
+	// all pass. Nothing reuses the old passkey approval.
+	at := boundary.Add(time.Second)
+	fresh, err := j.Add(runRequest(), PeerLabel{}, at)
+	must(t, err)
+	must(t, j.ApproveAll([]Frozen{freeze(t, fresh, "")}, []byte("fresh-assertion"), nil, at))
+	_, err = j.StartAsserted(fresh.ID, at)
+	must(t, err)
+
+	fake := signalFake(t)
+	fake.checkRunStartWindow = true
+	drain(t, j, fake, who, DrainResult{Sent: 9})
+	drain(t, j, fake, who, DrainResult{})
+	var terminal []string
+	for _, b := range fake.stored {
+		r, err := ParseObject(b)
+		must(t, err)
+		if m := obj(r["metadata"]); m["proposal"] == late.ID && r["type"] != "app.action.proposed" && r["type"] != "app.action.approved" {
+			terminal = append(terminal, text(r, "type")+":"+text(m, "reason"))
+		}
+	}
+	if len(terminal) != 1 || terminal[0] != "app.action.expired:"+StartWindowPassed {
+		t.Fatalf("the late run must deliver only expiry, not start: %v", terminal)
+	}
 }

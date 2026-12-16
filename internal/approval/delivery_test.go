@@ -23,14 +23,15 @@ type refusal struct {
 }
 
 type fakeSignal struct {
-	mu             sync.Mutex
-	transport      *SignalRecords
-	posted, stored [][]byte
-	keys           []string
-	lose           string
-	person         string
-	forbid         bool // the fixture actor has no approval-app permission
-	script         map[string][]refusal
+	mu                  sync.Mutex
+	transport           *SignalRecords
+	posted, stored      [][]byte
+	keys                []string
+	lose                string
+	person              string
+	forbid              bool // the fixture actor has no approval-app permission
+	checkRunStartWindow bool
+	script              map[string][]refusal
 }
 
 func signalFake(t *testing.T, features ...string) *fakeSignal {
@@ -84,6 +85,12 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, refusal{status: 400, code: "invalid", field: field})
 		return
 	}
+	if s.checkRunStartWindow && text(o, "type") == "app.action.started" && text(obj(o["metadata"]), "action") == string(Run) {
+		if !s.runStartInWindow(o) {
+			writeRefusal(w, refusal{status: 409, code: "conflict", reason: "expiry"})
+			return
+		}
+	}
 	ack := func(i int, replayed bool) {
 		event, _ := newID("evt", t0.Add(time.Duration(i)*time.Second))
 		w.Header().Set("Content-Type", "application/json")
@@ -131,6 +138,22 @@ func (s *fakeSignal) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ack(len(s.keys)-1, false)
+}
+
+// An ordinary run's start is bound to its approval and must be recorded no more than ten
+// minutes after it. Use the wire timestamps, not the time the fixture receives the records.
+func (s *fakeSignal) runStartInWindow(start Object) bool {
+	m := obj(start["metadata"])
+	for _, b := range s.stored {
+		a, _ := ParseObject(b)
+		if a["type"] == "app.action.approved" && obj(a["metadata"])["proposal"] == m["proposal"] {
+			at, err := time.Parse(time.RFC3339Nano, text(start, "occurred_at"))
+			approvedAt, approvedErr := time.Parse(time.RFC3339Nano, text(a, "occurred_at"))
+			return err == nil && approvedErr == nil && !at.Before(approvedAt) && at.Sub(approvedAt) <= 10*time.Minute &&
+				obj(a["metadata"])["approved_hash"] == m["approved_hash"]
+		}
+	}
+	return false
 }
 
 // Check the approved-record hash independently of the sender.

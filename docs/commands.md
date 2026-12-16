@@ -671,7 +671,8 @@ with the same ownership checks, including a refusal such as `not_found` or `forb
 (exit 1): `proposal_id`, `status`, `version`, `approval_window`, and, as they apply,
 `review_url`, `waiting_on`, `runner_id`, `runner_event` and the receipt fields. For `agent.run`, `executed` means
 launched; `runner_event` (`app.runner.finished` or `app.runner.failed`) means the run ended. A run queued for its
-checkout shows `waiting_on: "checkout"` (and `checkout_holder` when you own the holding run); a `refused` run
+checkout shows `waiting_on: "checkout"` (and `checkout_holder` when you own the holding run). A queued
+approval that runs out of time ends as `expired` with a fixed `reason`; a `refused` run
 shows its `refusal` code ([refused runs](go-approvals.md#refused-runs)). This changes the
 earlier `get` output: the ID is now `proposal_id` (it was `id`), and HubSpot entries no longer repeat `type` and
 `portal`.

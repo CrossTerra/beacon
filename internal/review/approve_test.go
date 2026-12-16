@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -180,7 +179,7 @@ func TestRefreezeAndFinalApprovalCommitAreSerialized(t *testing.T) {
 	second := freezeNonce(t, s, cookie, p.ID)
 	current := s.held[second.Nonce]
 	commits := 0
-	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, []io.Closer) error {
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, []ApprovalPin) error {
 		commits++
 		if s.sessions.mu.TryLock() {
 			s.sessions.mu.Unlock()

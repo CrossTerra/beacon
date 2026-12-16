@@ -13,6 +13,13 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
+// ApprovalPin carries the directory pin and queue notice from a server-held review.
+// QueueIfBusy is true only when the frozen card offered to queue the run.
+type ApprovalPin struct {
+	Pin         io.Closer
+	QueueIfBusy bool
+}
+
 // Actions are installed before serving. Without them the desk can show and decline proposals, not approve them.
 type Actions struct {
 	Supports func(approval.Action) bool
@@ -21,7 +28,7 @@ type Actions struct {
 	DispatcherBusy func() bool
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve                  func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pins []io.Closer) error
+	Approve                  func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pins []ApprovalPin) error
 	BeforeUnseal             func(approval.Frozen) error // after verifying the assertion, before opening the write vault
 	ApproveWindow            func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
 	RetryWindow              func(string)

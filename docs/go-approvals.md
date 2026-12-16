@@ -768,7 +768,7 @@ malformed runner ID is `invalid` at `/params/continue`.
 
 Only `continue_running` can change before approval: the earlier run may still close. The others are final.
 When `propose` can already tell, it refuses with the code before writing anything to the journal or delivery
-queue: an earlier run this journal never recorded (`continue_unknown`), one proposed for another checkout or
+queue: an earlier run that is missing or outside the caller's status scope (`continue_unknown`), one proposed for another checkout or
 worktree name, including another name for the same directory (`continue_other_target`), or one that ended
 without a usable OpenCode session (`continue_no_session`). Directory identity is checked only by review and
 launch, which pin the directory. A final refusal found there [closes the proposal as `refused`](#refused-runs).
@@ -779,14 +779,18 @@ parallel. A run whose directory another run or loop holds is [queued](#queued-ru
 
 #### Queued runs
 
-Review of a run whose checkout is in use shows **Queued** with the run holding it, and says that approving
-queues the run. After the passkey approval Beacon keeps the reviewed directory pin and records a local
+Review of a run whose checkout is in use shows the run holding it, when known, and says that approving
+queues the run. If the checkout becomes busy after review and the frozen card did not show that notice, the
+approval is refused with `checkout_busy`; start a fresh review. After a passkey approval that queues a run,
+Beacon keeps the reviewed directory pin and records a local
 `run_queued` mark, with no record sequence. The run stays `approved`, with `waiting_on: "checkout"` in status
-and **Queued: checkout in use** on its page and in **Incoming**, instead of expiring after the ten-minute start
-window. When any run or loop releases a checkout, Beacon takes the claim with the reviewed pin, makes the
+and **Queued: checkout in use** on its page and in **Incoming**. When any run or loop releases a checkout,
+Beacon takes the claim with the reviewed pin, makes the
 normal checks and starts the run as an ordinary passkey-approved start. A checkout still in use leaves it
-queued. If the checkout no longer matches the approval, the start fails with that code before launch. The wait
-ends at the proposal's own 24-hour expiry. A restart or shutdown expires it, as it expires any approval that
+queued. If the checkout no longer matches the approval, the start fails with that code before launch. If the
+run cannot start within ten minutes of approval or before the proposal expires, the queue ends as `expired`,
+with reason `start_window_passed` or `proposal_expired`. Nothing launches. To try again, ask the proposer for
+a fresh proposal and approve it in a new review. A restart or shutdown expires it, as it expires any approval that
 did not start, and **Cancel queued run** ends it as `expired` with reason `cancelled_by_person`. Neither
 starts anything.
 
@@ -794,8 +798,8 @@ Under approve-all, a covered run whose checkout is in use is queued the same way
 row says **Queued: checkout in use**, it is not waiting on a passkey, and Beacon spends no retry time or checks
 on it until a checkout is released, then checks it again in proposal order. The wait does not count toward
 the transient retry ceiling. If the window ends first, the run waits on a passkey like any other uncovered
-request, and approving it queues it. The approve-all sheet leaves out a run whose checkout is in use; approve
-it on its own to queue it.
+request, and a fresh review can offer to queue it. The approve-all sheet leaves out a run whose checkout is
+in use; approve it on its own to queue it.
 
 Status names the holding run (`checkout_holder`) only to a caller that could already read that run's status;
 the review page links to it.
@@ -1714,8 +1718,9 @@ change after the sample wakes the wait.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
 It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
 for pending review, and `waiting_on: "passkey"` when appropriate. A run queued for its checkout reports
-`waiting_on: "checkout"` and, when the caller owns the run holding it, its runner ID as `checkout_holder`; a
-refused run reports `refusal` with the fixed code. Window changes alone don't advance a proposal's
+`waiting_on: "checkout"` and, when the caller owns the run holding it, its runner ID as `checkout_holder`.
+When its start window or proposal expires, status reports `expired` and a fixed `reason`. A refused run
+reports `refusal` with the fixed code. Window changes alone don't advance a proposal's
 version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](commands.md#beacon-act) send the same

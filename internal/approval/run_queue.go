@@ -18,6 +18,9 @@ const WindowCheckoutBusy = "checkout_busy"
 // for its checkout. The run never started.
 const RunCancelled = "cancelled_by_person"
 
+// StartWindowPassed is the expiry reason for an approval that did not start in ten minutes.
+const StartWindowPassed = "start_window_passed"
+
 // finalRunRefusals are the run refusals that no later state can lift: they depend only on the
 // proposal's own parameters and an earlier run that can no longer change.
 var finalRunRefusals = []string{"continue_unknown", "continue_other_target", "continue_no_session"}
@@ -98,17 +101,20 @@ func (j *Journal) Refuse(id string, version int64, code string, at time.Time) er
 	return j.action(frame{ID: id, Kind: RunRefused, Reason: code}, at)
 }
 
-// QueueApprovedRun marks an individually approved run that is waiting for its checkout. It
-// waits until the proposal's own expiry instead of the ten-minute start window. A restart or
-// shutdown still expires it; nothing here starts it.
+// QueueApprovedRun marks an individually approved run that is waiting for its checkout.
+// Both the ordinary start window and the proposal's expiry apply. Nothing here starts it.
 func (j *Journal) QueueApprovedRun(id, holder string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.isStopping() {
 		return ErrStopping
 	}
+	if err := j.require(id, "approved", at); err != nil {
+		return err
+	}
 	s := j.states[id]
-	if s == nil || s.Type != Run || s.Status != "approved" || !s.asserted || s.WindowSequence != 0 || s.Loop != "" {
+	if s.Type != Run || !s.asserted || s.WindowSequence != 0 || s.Loop != "" ||
+		at.Before(s.approvedAt) || !at.Before(s.ExpiresAt) {
 		return ErrTransition
 	}
 	j.setCheckoutHolder(s, holder)
@@ -119,6 +125,11 @@ func (j *Journal) QueueApprovedRun(id, holder string, at time.Time) error {
 	}
 	j.notify()
 	return nil
+}
+
+// QueuedRunExpired reports an approved run that ran out of time waiting for its checkout.
+func (v View) QueuedRunExpired() bool {
+	return v.queuedRunExpired
 }
 
 func (j *Journal) foldRunQueued(e frame, s *proposalState) bool {

@@ -98,7 +98,8 @@ type View struct {
 	WindowPreflightCode  string `json:"-"` // last standing refusal; display only
 	TransitionReason     string `json:"-"` // the fixed reason of the latest transition, such as a refusal code
 	// CheckoutWait is set while a run is queued for its checkout. Local display and status only.
-	CheckoutWait *CheckoutWait `json:"-"`
+	CheckoutWait     *CheckoutWait `json:"-"`
+	queuedRunExpired bool
 	// A review loop's engine state and its children, local only (never a record field).
 	LoopState    *LoopState        `json:"-"`
 	LoopChildren []LoopChildStatus `json:"-"`
@@ -750,6 +751,8 @@ func cloneFrozen(f Frozen) Frozen {
 
 func (s *proposalState) snapshot() View {
 	v := s.View
+	v.queuedRunExpired = s.runQueued && s.Status == "expired" &&
+		(s.TransitionReason == StartWindowPassed || s.TransitionReason == "proposal_expired")
 	v.LoopGrant = s.loopGrant
 	v.RunOutcome.SessionID = "" // only RunContinuation may retrieve the local session ID
 	v.Timeline = slices.Clone(s.incomingSteps)
@@ -1315,13 +1318,10 @@ func (j *Journal) sweep(at time.Time) error {
 			}
 		case s.Status == "pending" && !at.Before(s.ExpiresAt):
 			reason = "proposal_expired"
-		case s.Status == "approved" && s.runQueued:
-			// A run queued for its checkout waits until the proposal's own expiry, not the start window.
-			if !at.Before(s.ExpiresAt) {
-				reason = "proposal_expired"
-			}
 		case s.Status == "approved" && at.Sub(s.approvedAt) > startWindow:
-			reason = "start_window_passed"
+			reason = StartWindowPassed
+		case s.Status == "approved" && s.runQueued && !at.Before(s.ExpiresAt):
+			reason = "proposal_expired"
 		}
 		if reason != "" {
 			if err := j.transition(s.ID, "expired", reason, at); err != nil {

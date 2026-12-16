@@ -1,10 +1,53 @@
 package actsocket
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+func TestContinuationIntakeUsesStatusScope(t *testing.T) {
+	const owner = "run_01m7x1v080ec1r60r30c1g60r3"
+	var attributed atomic.Bool
+	dir, s := fixture(t, Options{Enabled: []approval.Action{approval.Run}, RunContinue: true, Attribute: func(int) (string, error) {
+		if attributed.Load() {
+			return owner, nil
+		}
+		return "", nil
+	}}, socketLimits, false)
+	r := approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: object{
+		"checkout": "repo", "model": "fixture/model", "prompt": "fixture prompt",
+	}}
+	prior, err := s.journal.Add(r, approval.PeerLabel{RunID: owner}, s.opts.Now())
+	check(t, err)
+	journal := filepath.Join(dir, "journal.log")
+	before, err := os.ReadFile(journal)
+	check(t, err)
+	propose := func(c *wire, runner, checkout string) object {
+		return c.call(object{"op": "propose", "type": "agent.run", "reason": "fixture", "agent": object{"name": "fixture"},
+			"params": object{"continue": runner, "checkout": checkout, "model": "fixture/model", "prompt": "fixture"}})
+	}
+	outside := connect(t, dir)
+	want(t, outside.call(object{"op": "action-status", "id": prior.ID}), object{"error": "not_found"})
+	want(t, propose(outside, prior.RunnerID, "repo"), object{"error": "continue_unknown"})
+	want(t, propose(outside, prior.RunnerID, "other"), object{"error": "continue_unknown"})
+	want(t, propose(outside, owner, "other"), object{"error": "continue_unknown"}) // absent is indistinguishable
+	attributed.Store(true)
+	inside := connect(t, dir)
+	want(t, propose(inside, prior.RunnerID, "other"), object{"error": "continue_other_target"})
+	after, err := os.ReadFile(journal)
+	check(t, err)
+	if !bytes.Equal(after, before) {
+		t.Fatal("a refused continuation wrote to the journal")
+	}
+	if got := propose(inside, prior.RunnerID, "repo"); got["status"] != "pending" {
+		t.Fatalf("the caller could not propose a continuation of its own run: %v", got)
+	}
+}
 
 // A queued run reports its queue, not a passkey wait. It names the run holding its checkout only to a
 // caller that could already read that run.

@@ -656,7 +656,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 			return failure("continue_disabled")
 		}
 		// A continue no later state can make valid is refused before anything is recorded.
-		if err := s.journal.CheckRunContinuation(r.Params); err != nil {
+		if err := s.journal.CheckRunContinuation(r.Params, peer); err != nil {
 			return journalError(err)
 		}
 		if _, requested := r.Params["worktree"]; requested && (s.opts.RunWorktreeAllowed == nil || !s.opts.RunWorktreeAllowed(r.Params)) {
@@ -856,6 +856,9 @@ func actionStatus(p approval.View) approval.Object {
 		out["runner_id"] = p.RunnerID
 		if p.Status == approval.RunRefused && approval.IsFinalRunRefusal(p.TransitionReason) {
 			out["refusal"] = p.TransitionReason
+		}
+		if p.QueuedRunExpired() {
+			out["reason"] = p.TransitionReason
 		}
 		switch p.RunOutcome.Kind { // RunnerState can already be closed; the outcome survives cleanup.
 		case approval.RunnerFinished:

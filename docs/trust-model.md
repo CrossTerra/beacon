@@ -1074,9 +1074,10 @@ ordinary Signal forwarding.
          `.git`. For `agent.run`, Beacon does not run Git or create worktrees; only an approved review loop does,
          as described [above](#review-loops-git-worktrees-and-restarts). The worktree name is in the hashed parameters;
          the selected directory's device/inode and branch are in the approval binding. One run can claim the
-         same directory at a time, even through different names. A run approved while its directory is claimed
-         is queued with the descriptor pinned at review: it starts only after a claim is released and the same
-         binding and launch checks pass, by its proposal's 24-hour expiry, and a restart or shutdown lapses it. A descriptor stays pinned from freeze and
+         same directory at a time, even through different names. A passkey-approved run queues only if the
+         frozen review showed the queue notice. It keeps the reviewed descriptor and starts only after a claim
+         is released and the same binding and launch checks pass, within the ten-minute start window and before
+         the proposal expires. A restart or shutdown lapses the approval. A descriptor stays pinned from freeze and
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
          registers its group before a durable one-shot permit releases the child. The exact approved prompt is
          staged on an anonymous descriptor before release. No service environment, credential or unrelated
@@ -1086,8 +1087,9 @@ ordinary Signal forwarding.
          neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
          OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
          the field; refusal records nothing in the journal. Intake also refuses, recording nothing, a continuation
-         no later journal state can make valid: an unknown earlier run, another checkout or worktree name, or an
-         earlier run that ended without a session. Optional PATH additions are owner-listed absolute
+         no later journal state can make valid: a missing or out-of-scope earlier run (the same ownership as
+         action status), another checkout or worktree name, or an earlier run that ended without a session.
+         Optional PATH additions are owner-listed absolute
          directories, not symlink entries, owned by the service user or root and not world-writable. Group write is refused
          except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
          become root with `sudo` on standard macOS. Beacon checks them at settings load and immediately before

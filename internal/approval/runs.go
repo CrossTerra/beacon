@@ -142,7 +142,8 @@ func (j *Journal) RunContinuation(params Object, checkoutID string) (session, mo
 	if !j.healthy() {
 		return "", "", time.Time{}, ErrJournalUnhealthy
 	}
-	prior, err := j.continuation(params)
+	prior := j.runsByID[text(params, "continue")]
+	err = checkContinuation(prior, params)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
@@ -160,10 +161,10 @@ func (j *Journal) RunContinuation(params Object, checkoutID string) (session, mo
 }
 
 // CheckRunContinuation refuses, before anything is recorded, a continue that no later state of this
-// journal can make valid: an earlier run this journal never recorded, one proposed for another
-// checkout or worktree name, or one that ended without a usable OpenCode session. Directory identity
-// is left to review and launch, which pin the directory.
-func (j *Journal) CheckRunContinuation(params Object) error {
+// journal can make valid: an earlier run not visible in the caller's scope, one proposed for
+// another checkout or worktree name, or one that ended without a usable OpenCode session.
+// Directory identity is left to review and launch, which pin the directory.
+func (j *Journal) CheckRunContinuation(params Object, peer PeerLabel) error {
 	if text(params, "continue") == "" {
 		return nil
 	}
@@ -172,7 +173,11 @@ func (j *Journal) CheckRunContinuation(params Object) error {
 	if !j.healthy() {
 		return ErrJournalUnhealthy
 	}
-	prior, err := j.continuation(params)
+	prior := j.runsByID[text(params, "continue")]
+	if prior != nil && prior.Peer.RunID != peer.RunID {
+		return finalRefusal("continue_unknown")
+	}
+	err := checkContinuation(prior, params)
 	var final FinalRefusal
 	if err != nil && !errors.As(err, &final) {
 		return nil // the earlier run can still close; review decides
@@ -184,20 +189,19 @@ func (j *Journal) CheckRunContinuation(params Object) error {
 	return err
 }
 
-// continuation finds the earlier run and applies the checks that need no directory: a refusal
-// here is final except continue_running. A returned run has settled and names the same target.
-func (j *Journal) continuation(params Object) (*proposalState, error) {
-	prior := j.runsByID[text(params, "continue")]
+// checkContinuation checks the earlier run without a directory. A refusal here is final except
+// continue_running. On success the earlier run has settled and names the same target.
+func checkContinuation(prior *proposalState, params Object) error {
 	switch {
 	case prior == nil:
-		return nil, finalRefusal("continue_unknown")
+		return finalRefusal("continue_unknown")
 	case text(params, "checkout") != text(prior.Params, "checkout") || text(params, "worktree") != text(prior.Params, "worktree"):
 		// Review can change only a proposal's model, so these names never change.
-		return nil, finalRefusal("continue_other_target")
+		return finalRefusal("continue_other_target")
 	case !prior.runSettled():
-		return nil, Refusal{Code: "continue_running", Detail: "The earlier run has not been confirmed closed."}
+		return Refusal{Code: "continue_running", Detail: "The earlier run has not been confirmed closed."}
 	}
-	return prior, nil
+	return nil
 }
 
 // runSettled reports whether a run proposal can never launch or record another outcome.

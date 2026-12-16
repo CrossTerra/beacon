@@ -31,4 +31,9 @@ func TestMCPRunRefusedAndQueuedStatus(t *testing.T) {
 			t.Fatalf("passed through an unrecognized holder: %v", out)
 		}
 	}
+	expired := approval.Object{"id": id, "version": int64(3), "status": "expired", "runner_id": runner, "reason": approval.StartWindowPassed}
+	out = projectMCPActionStatus(id, expired, approval.Origin{})
+	if out["reason"] != approval.StartWindowPassed || out["message"] == nil || !actProposalEnded(out) {
+		t.Fatalf("expired queued approval projection: %v", out)
+	}
 }

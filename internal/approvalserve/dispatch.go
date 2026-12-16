@@ -208,7 +208,7 @@ func (d *dispatcher) saveTokens(save func() error) error {
 
 // submit commits one passkey approval. pins holds the review's checkout pins in item order;
 // a batch of Beacon's resume runs has one per run (DEC-89).
-func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer) error {
+func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []review.ApprovalPin) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -304,11 +304,13 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			var directory *supervisor.Directory
+			var queueIfBusy bool
 			if i < len(pins) {
-				directory, _ = pins[i].(*supervisor.Directory)
+				directory, _ = pins[i].Pin.(*supervisor.Directory)
+				queueIfBusy = pins[i].QueueIfBusy
 			}
 			release, err := local.Reserve(&f, directory)
-			if approval.IsCheckoutBusy(err) && directory != nil {
+			if approval.IsCheckoutBusy(err) && queueIfBusy && directory != nil {
 				// Approve it now and start it when the checkout is free, with the pin from review.
 				holder := approval.CheckoutHolderOf(err)
 				owned, err := directory.Dup()

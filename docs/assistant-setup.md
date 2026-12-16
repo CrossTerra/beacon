@@ -174,7 +174,8 @@ MCP is the normal path, including in apps without a shell. Of the `beacon act` C
    **Waiting on your passkey** and share the `review_url` when status says `waiting_on: "passkey"`. Don't infer
    this from `pending` or from the window alone: Beacon may be evaluating a covered proposal. Say **Queued:
    checkout in use** when status says `waiting_on: "checkout"`: the run starts by itself when the checkout is
-   free. A `refused` run was closed before approval because approving could not help; report its `refusal`
+   free if the approval or window still permits it. If a queued approval expires, it did not launch; a new
+   proposal and approval are needed to try again. A `refused` run was closed before approval because approving could not help; report its `refusal`
    code and do not re-propose it unchanged. If the status
    read fails, say it couldn't confirm what's waiting rather than guessing. For an
    `agent.run`, `executed` means the run launched. `runner_event` tells you whether Beacon recorded

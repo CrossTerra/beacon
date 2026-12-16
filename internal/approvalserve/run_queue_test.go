@@ -3,9 +3,11 @@ package approvalserve
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,12 +48,12 @@ func TestServeQueuedRunStartsWhenCheckoutIsReleased(t *testing.T) {
 		t.Fatalf("a queued run's status: %v", answer)
 	}
 	_, detail := web.request(http.MethodGet, "/p/"+queued.ID, nil, 200)
-	for _, want := range []string{"Queued: checkout in use by", first.Runner, "Approved. Beacon starts this run when the checkout is free.", "Cancel queued run"} {
+	for _, want := range []string{"Queued: checkout in use by", first.Runner, "Approved. Beacon starts this run when the checkout is free, within the ten-minute start window", "Cancel queued run"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("detail page missing %q", want)
 		}
 	}
-	// Waiting is not bounded by the start window or a retry deadline; only the holder's release starts it.
+	// The queued run must not start until the holder releases the checkout.
 	time.Sleep(2500 * time.Millisecond)
 	if call := waitInvocation(t, a); call.Prompt != "first run" {
 		t.Fatal("the queued run started while its checkout was in use")
@@ -64,6 +66,61 @@ func TestServeQueuedRunStartsWhenCheckoutIsReleased(t *testing.T) {
 	web.waitFor(queued.ID, "runner_closed")
 	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "executed" || answer["waiting_on"] != nil {
 		t.Fatalf("a started run still reports its queue: %v", answer)
+	}
+}
+
+func TestServeRequiresQueueNoticeAndExpiresQueuedApproval(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	var afterWindow atomic.Bool
+	opts.Now = func() time.Time {
+		if afterWindow.Load() {
+			return proposedAt.Add(10*time.Minute + time.Second)
+		}
+		return proposedAt
+	}
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, _ := signInBrowser(t, opts)
+	other := openBrowser(t, opts, web.address)
+	queued := proposeRun(t, opts.StateDir, "alias", "queued run")
+	web.runCSRF(queued)
+	freeReview := web.freezeRun(queued, "", 200)
+	const notice = "If you approve, this run queues"
+	if strings.Contains(freeReview, notice) {
+		t.Fatal("review offered to queue a run on a free checkout")
+	}
+	first := proposeRun(t, opts.StateDir, "a", "first run")
+	other.runCSRF(first)
+	other.request(http.MethodPost, "/approve", other.form(key, prf, other.freezeRun(first, "", 200)), 200)
+	waitInvocation(t, a)
+	form := web.form(key, prf, freeReview)
+	form.Set("queue_if_busy", "true") // consent cannot come from the submission
+	_, page := web.request(http.MethodPost, "/approve", form, 409)
+	if !strings.Contains(page, "checkout_busy") || !strings.Contains(page, "Nothing was approved") || !strings.Contains(page, "Start the review again") {
+		t.Fatal("approval did not refuse or offer a new review when the checkout became busy")
+	}
+	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "pending" || answer["version"] != int64(1) {
+		t.Fatalf("approval without the queue notice changed the proposal: %v", answer)
+	}
+	page = web.freezeRun(queued, "", 200)
+	if !strings.Contains(page, notice) || !strings.Contains(page, "ten-minute start window") {
+		t.Fatal("new review did not show the queue notice and limit")
+	}
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "approved" || answer["waiting_on"] != "checkout" {
+		t.Fatalf("approval with the queue notice did not queue the run: %v", answer)
+	}
+	must(t, os.Remove(filepath.Join(a, "invocation")))
+	afterWindow.Store(true)
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(first.ID, "runner_closed")
+	web.waitFor(queued.ID, "ask the proposer for a fresh proposal and approve it in a new review")
+	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "expired" || answer["reason"] != approval.StartWindowPassed || answer["waiting_on"] != nil {
+		t.Fatalf("queued run after the start window: %v", answer)
+	}
+	web.request(http.MethodPost, "/freeze", url.Values{"csrf": {web.csrf}, "id": {queued.ID}}, 409)
+	if _, err := os.Stat(filepath.Join(opts.StateDir, "runs", queued.Runner)); !os.IsNotExist(err) {
+		t.Fatalf("expired run reached launch: %v", err)
 	}
 }
 

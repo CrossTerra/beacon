@@ -43,7 +43,9 @@ A run that approving cannot help is not left waiting on a passkey. `propose` ref
 tell is final, such as one naming a run that used another checkout or worktree, before recording anything. A
 final refusal found later by review or approve-all closes the proposal as `refused` with the code; it is
 delivered like other outcomes and has no Approve control. A run whose checkout another run holds is queued:
-once approved, or while approve-all covers it, it starts when the checkout is free. See
+once approved with a queue notice in review, or while approve-all covers it, it starts when the checkout is free
+and its authority is still live. A queued passkey approval expires if it can't start within ten minutes or before
+the proposal expires; trying again needs a fresh proposal and approval. See
 [queued runs](go-approvals.md#queued-runs) and [refused runs](go-approvals.md#refused-runs).
 
 ## Writes, recovery and delivery

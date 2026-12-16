@@ -189,7 +189,7 @@ func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval
 		if runner := h.journal.RunnerID(holder); runner != "" {
 			queued += " by " + runner
 		}
-		resolved.Facts["Queued"] = queued + ". If you approve, this run is queued and starts when the checkout is free."
+		resolved.Facts["Checkout use"] = queued + "."
 	}
 	return resolved, nil
 }
