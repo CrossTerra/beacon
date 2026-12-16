@@ -11,6 +11,12 @@
     "tofu": { "depth": 1 },
     "terraform": { "depth": 1 },
     "psql": { "depth": 0 },
-    "git": { "depth": 1, "only": ["push"] }
+    "git": {
+      "depth": 1,
+      "only": ["push"],
+      "flags": ["-u", "--set-upstream", "-f", "--force", "--force-with-lease", "--force-if-includes", "-d", "--delete",
+        "--all", "--mirror", "--tags", "--follow-tags", "--atomic", "--prune", "-n", "--dry-run", "--no-verify",
+        "--porcelain", "-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress"]
+    }
   }
 }

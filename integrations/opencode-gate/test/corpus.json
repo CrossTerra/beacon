@@ -45,7 +45,16 @@
     "timeout 30 gh pr merge 1",
     "nohup gh pr merge 1 &",
     "gh pr view 5439 --repo CrossTerra/monorepo > out.txt",
-    "gh pr view 1 2>&1 | head"
+    "gh pr view 1 2>&1 | head",
+    "bash <<'EOF'\ngh pr merge 1\nEOF",
+    "sh <<-EOF\n\tgh pr close 2\n\tEOF",
+    "python3 <<'EOF'\nimport os\nos.system('gh pr merge 1')\nEOF",
+    "cat <<'EOF' | sh\ngh pr merge 1\nEOF",
+    "echo \"<<X\"\ngh pr merge 1",
+    "echo '<<X'\ngh pr merge 1\nX",
+    "cat <<EOF\nnever closed\ngh pr merge 1",
+    "beacon act propose <<'EOF'\n{\"type\": \"agent.run\"}\nEOF",
+    "cat > a.txt <<'A'\ntext\nA\ngh pr merge 1"
   ],
   "must_pass": [
     "ls -la",
@@ -73,6 +82,9 @@
     "git merge origin/main",
     "command -v gh",
     "echo hi 2>&1 | cat",
-    "bash scripts/gates.sh"
+    "bash scripts/gates.sh",
+    "cat > /tmp/proposal.py <<'EOF'\nimport subprocess\nsubprocess.run(['gh', 'pr', 'merge', '1'])\nEOF",
+    "git commit -F - <<'EOF'\nfix: gh pr merge handling\n\ngh pr merge 1 is the case\nEOF",
+    "tee notes.md <<EOF\ngog gmail send is not used\nEOF"
   ]
 }

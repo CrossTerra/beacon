@@ -29,6 +29,12 @@ test("commands are parsed into program, subcommand, options and arguments", () =
   ])
   assert.deepEqual(parse("aws --region us-east-1 ec2 describe-instances --output json", policy)[0].subcommand, ["ec2", "describe-instances"])
   assert.deepEqual(parse("acli jira workitem view CS-1", policy)[0].subcommand, ["jira", "workitem", "view"])
+  // options the catch list names as flags never take the next word
+  assert.deepEqual(parse("git push -u origin fix-add", policy), [
+    { program: "git", subcommand: ["push"], options: [{ name: "-u", value: null }], arguments: ["origin", "fix-add"] },
+  ])
+  assert.deepEqual(parse("git push --force origin main", policy)[0].arguments, ["origin", "main"])
+  assert.deepEqual(parse("git push --repo other origin main", policy)[0].options, [{ name: "--repo", value: "other" }])
 })
 
 test("wire marks anything shortened to fit as embedded", () => {
@@ -117,12 +123,17 @@ test("an expired request is proposed again, and a lost wait is retried", async (
 })
 
 test("it fails closed when Beacon cannot take the request", async () => {
-  for (const propose of [{ code: 1, out: { error: "invalid", field: "/type" } }, { code: -1, out: null }]) {
+  for (const [propose, why] of [
+    [{ code: 1, out: { error: "invalid", field: "/type" } }, "(invalid /type)"],
+    [{ code: 1, out: null, problem: "this state directory is not set up for Go Beacon" }, "(this state directory is not set up for Go Beacon)"],
+    [{ code: -1, out: null }, "request for this command, so"],
+  ]) {
     const beacon = fakeBeacon({ propose })
     const event = shell("gh pr merge 1")
     await createGate({ run: beacon.run }).evaluate(event)
     assert.equal(event.effect, "deny")
     assert.match(event.message, /did not run/)
+    assert.ok(event.message.includes(why), event.message)
   }
   // An unusable rules check falls back to asking, never to running.
   const event = shell("gh pr view 1")
@@ -167,9 +178,10 @@ test("cli names Beacon's state directory when Beacon started OpenCode", async ()
 test("cli runs the Beacon binary with the command on standard input", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-"))
   const bin = join(dir, "beacon")
-  writeFileSync(bin, `#!/bin/sh\ninput=$(cat)\nprintf '{"args":"%s","input":%s}' "$*" "$input"\nexit 3\n`)
+  writeFileSync(bin, `#!/bin/sh\ninput=$(cat)\nprintf '{"args":"%s","input":%s}' "$*" "$input"\necho "fixture problem" >&2\nexit 3\n`)
   chmodSync(bin, 0o755)
-  const { code, out } = await cli(bin, "")(["act", "command-check"], '{"program":"gh"}')
+  const { code, out, problem } = await cli(bin, "")(["act", "command-check"], '{"program":"gh"}')
   assert.equal(code, 3)
+  assert.equal(problem, "fixture problem")
   assert.deepEqual(out, { args: "act command-check", input: { program: "gh" } })
 })

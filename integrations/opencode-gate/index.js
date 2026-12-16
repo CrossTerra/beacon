@@ -43,12 +43,14 @@ export function cli(bin = beaconPath(), state = process.env.BEACON_STATE_DIR) {
   return (args, input) =>
     new Promise((resolve) => {
       const full = state?.startsWith("/") && args[0] === "act" ? ["act", "--state-dir", state, ...args.slice(1)] : args
-      const child = execFile(bin, full, { maxBuffer: 1 << 20 }, (error, stdout) => {
+      const child = execFile(bin, full, { maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
         let out = null
         try {
           out = JSON.parse(stdout)
         } catch {}
-        resolve({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, out })
+        // The first line of Beacon's own error output, to say why a request could not be taken.
+        const problem = String(stderr || (error && !out ? error.message : "")).split("\n")[0].slice(0, 200)
+        resolve({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, out, problem })
       })
       child.stdin.end(input ?? "")
     })
@@ -77,7 +79,11 @@ export function createGate({ run = cli(), cwd = () => process.env.PWD || process
       const proposed = await run(["act", "propose"], JSON.stringify(request))
       const id = proposed.out?.id
       if (proposed.code !== 0 || typeof id !== "string") {
-        const code = proposed.out?.error ? ` (${proposed.out.error}${proposed.out.field ? " " + proposed.out.field : ""})` : ""
+        const code = proposed.out?.error
+          ? ` (${proposed.out.error}${proposed.out.field ? " " + proposed.out.field : ""})`
+          : proposed.problem
+            ? ` (${proposed.problem})`
+            : ""
         return { allow: false, message: `Beacon could not take the approval request for this command${code}, so it did not run. ${NOT_RUN}` }
       }
       pending.add(id)

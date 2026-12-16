@@ -12,8 +12,12 @@ Before OpenCode runs a shell tool call, it calls the plugin's permission `evalua
 1. **Parses the command.** It unwraps leading assignments, wrappers (`env`, `sudo`, `command`, `exec`, `nohup`,
    `time`, `nice`, `timeout`, `xargs`, `caffeinate`, `doas`, `watch`, `stdbuf`, `unbuffer`), absolute paths,
    `sh -c` and `bash -c` strings, `eval`, `find -exec`, chains, pipes, subshells, and command and process
-   substitution. For each command it finds the program's base name, up to three subcommand words, its options
-   (`--repo X`, `--repo=X`, `-R X`, grouped short flags) and its positional arguments. Code an interpreter or shell
+   substitution. A here-document's body is data, not commands, unless a shell reads it (`bash <<EOF`), when it is
+   parsed as commands, or an interpreter does (`python3 <<EOF`), when it is held as code if it names a caught
+   program. A body whose closing line is missing is parsed as commands. For each command it finds the program's base name, up to three subcommand words, its options
+   (`--repo X`, `--repo=X`, `-R X`, grouped short flags) and its positional arguments. An option followed by a
+   word takes it as its value, unless the catch list names the option in the program's `flags` (as it does for
+   `git push -u` and `--force`). Code an interpreter or shell
    runs from an argument or standard input (`python3 -c`, `node -e`, `osascript`, `… | bash`) is held as a whole
    if it names a program on the catch list.
 2. **Checks the catch list** in [`catch.json`](../integrations/opencode-gate/catch.json): `gh`, `aws`, `acli`,
