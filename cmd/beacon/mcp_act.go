@@ -154,7 +154,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		}
 		id, _ = args["proposal_id"].(string)
 		if !approval.ValidID(id, "apr") || approval.CheckKeys(args, "", "proposal_id", "after", "wait") != nil {
-			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait.")
+			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait, or proposals: [{proposal_id, after}] to follow several.")
 		}
 		after, afterOK := mcpNonnegativeInt(args, "after")
 		seconds, waitOK := mcpNonnegativeInt(args, "wait")

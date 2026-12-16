@@ -395,6 +395,7 @@ func (h *WorkLoopHandler) start(ctx context.Context, loop *workLoop, agent, mode
 		_ = loop.run.Stop()
 		return "prompt_unavailable"
 	}
+	h.record(loop, opencodeserver.Entry{At: h.now().UTC(), Kind: opencodeserver.Sent, Status: "beacon", Text: WorkLoopOpening})
 	go h.wake(ctx, loop)
 	return ""
 }
@@ -475,8 +476,11 @@ func (h *WorkLoopHandler) Send(session, text string, d opencodeserver.Delivery) 
 	}
 	ctx, cancel := context.WithTimeout(h.runs.parent, 15*time.Second)
 	defer cancel()
-	_, err := l.client.Prompt(ctx, session, text, d)
-	return err
+	if _, err := l.client.Prompt(ctx, session, text, d); err != nil {
+		return err
+	}
+	h.record(l, opencodeserver.Entry{At: h.now().UTC(), Kind: opencodeserver.Sent, Status: "person", Text: text})
+	return nil
 }
 
 // workLoopWakePoll is how often the wake-up watcher looks at the loop and the journal.
@@ -542,6 +546,7 @@ func (h *WorkLoopHandler) wake(ctx context.Context, loop *workLoop) {
 		}
 		if _, err := loop.client.Prompt(ctx, loop.session, text, opencodeserver.Queue); err == nil {
 			quiet = now
+			h.record(loop, opencodeserver.Entry{At: now.UTC(), Kind: opencodeserver.Sent, Status: "beacon", Text: text})
 		}
 	}
 }

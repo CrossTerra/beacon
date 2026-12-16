@@ -68,10 +68,13 @@ func TestWorkLoopPageStartAndStop(t *testing.T) {
 	view.Entries = []opencodeserver.Entry{
 		{At: start, Kind: opencodeserver.ToolCall, Tool: "shell", Text: `{"command":"gh pr list"}`},
 		{At: start.Add(time.Second), Kind: opencodeserver.Text, Text: "<script>alert(1)</script> Found two pull requests."},
+		{At: start.Add(2 * time.Second), Kind: opencodeserver.Sent, Status: "person", Text: "Fix the flaky test first."},
+		{At: start.Add(3 * time.Second), Kind: opencodeserver.Sent, Status: "beacon", Text: "Beacon: proposals you made have ended."},
 	}
 	page = getPage(t, s, cookie, "/work-loop")
 	for _, want := range []string{"<strong>working</strong>", "$1.50", `action="/work-loop/stop"`, "Transcript (untrusted agent output, newest first)",
-		"&lt;script&gt;alert(1)&lt;/script&gt; Found two pull requests.", "data-refresh=\"run\""} {
+		"&lt;script&gt;alert(1)&lt;/script&gt; Found two pull requests.", "data-refresh=\"run\"",
+		"<strong>You wrote</strong>\n  <pre><bdi>Fix the flaky test first.</bdi></pre>", "<strong>Beacon wrote</strong>\n  <pre><bdi>Beacon: proposals you made have ended.</bdi></pre>"} {
 		assertContains(t, page, want)
 	}
 	if strings.Index(page, "Found two pull requests") > strings.Index(page, "gh pr list") {

@@ -15,6 +15,7 @@ const (
 	ToolCall  Kind = "tool"      // a tool call and its input
 	ToolEnd   Kind = "tool_end"  // a tool call's result: Status is "success" or "failed"
 	Delivered Kind = "delivered" // a message entered the session
+	Sent      Kind = "sent"      // a message Beacon posted, recorded by Beacon: Status is "beacon" or "person"
 	State     Kind = "state"     // Status is "working", "idle", "failed" or "interrupted"
 	Usage     Kind = "usage"     // Cost is the session's total so far, in US dollars
 )

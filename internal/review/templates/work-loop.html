@@ -35,7 +35,7 @@
   <h2>Transcript (untrusted agent output, newest first)</h2>
   <ol role="list">
   {{range .Rows}}
-  <li><time>{{.When}}</time> · {{if eq .Kind "text"}}<strong>Said</strong>{{else if eq .Kind "tool"}}<strong>Called</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "tool_end"}}<strong>{{if eq .Status "failed"}}Failed{{else}}Finished{{end}}</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "state"}}<strong>{{.Status}}</strong>{{else}}<strong>{{.Kind}}</strong>{{end}}
+  <li><time>{{.When}}</time> · {{if eq .Kind "text"}}<strong>Said</strong>{{else if eq .Kind "tool"}}<strong>Called</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "tool_end"}}<strong>{{if eq .Status "failed"}}Failed{{else}}Finished{{end}}</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "state"}}<strong>{{.Status}}</strong>{{else if eq .Kind "sent"}}<strong>{{if eq .Status "person"}}You wrote{{else}}Beacon wrote{{end}}</strong>{{else}}<strong>{{.Kind}}</strong>{{end}}
   {{if .Text}}<pre><bdi>{{.Text}}</bdi></pre>{{end}}</li>
   {{end}}
   </ol>

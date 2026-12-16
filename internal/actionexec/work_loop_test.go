@@ -248,6 +248,16 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 			t.Fatal("a wake-up named another proposal or copied the note")
 		}
 	}
+	// The transcript says what Beacon posted and who wrote it.
+	sent := map[string]string{}
+	for _, e := range h.Status().Entries {
+		if e.Kind == opencodeserver.Sent {
+			sent[e.Text] = e.Status
+		}
+	}
+	if sent[WorkLoopOpening] != "beacon" || sent["Work on the flaky test first."] != "person" || sent[wakeText] != "beacon" || len(sent) != 3 {
+		t.Fatalf("sent entries %v", sent)
+	}
 	h.mu.Lock()
 	h.wakeEvery = 100 * time.Millisecond
 	h.mu.Unlock()

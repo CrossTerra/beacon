@@ -43,7 +43,8 @@ transcript, newest first.
   free port as one supervised job, and waits for it to answer. It creates the session in the checkout with the
   configured model and agent, writes the fixed `beacon` instruction entry, and queues the opening message,
   "Start your work loop."
-- The transcript records the agent's finished text, tool calls and their results, message deliveries and state
+- The transcript records the agent's finished text, tool calls and their results, the messages Beacon posted
+  (the opening message, your messages and its wake-ups), message deliveries and state
   changes. Reasoning and streaming deltas are not kept. Entries are agent output, escaped and labelled as untrusted.
   Beacon keeps the latest 500 in memory and appends them to `work-loop/<job>/transcript.jsonl` (`0600`, up to
   10 MB) in the state directory.
