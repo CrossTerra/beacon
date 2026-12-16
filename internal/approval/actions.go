@@ -506,8 +506,11 @@ func (p Proposal) WindowEligible() bool {
 
 // BatchEligible extends ordinary batches to Beacon's resume proposals, which share a
 // batch only with each other (DEC-89). A proposal from a loop's run never joins a batch.
+// A proposal from a supervised run (the work loop or an agent run) needs its own approval, except a
+// command permit, which only allows one command (DEC-114). Replay still accepts batches committed earlier.
 func (p Proposal) BatchEligible() bool {
-	return p.LoopRun == "" && p.Loop == "" && (p.BeaconResume || p.Request.BatchEligible())
+	return p.LoopRun == "" && p.Loop == "" && (p.Peer.RunID == "" || p.Type == CommandPermit) &&
+		(p.BeaconResume || p.Request.BatchEligible())
 }
 
 type Binding struct {

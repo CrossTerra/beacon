@@ -179,7 +179,8 @@ func TestEventsBuildTheTranscript(t *testing.T) {
 	var got []Entry
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := c.Events(ctx, session, func(e Entry) { got = append(got, e) }); err != nil {
+	connected := false
+	if err := c.Events(ctx, session, func(e Entry) { got = append(got, e) }, func() { connected = true }); err != nil || !connected {
 		t.Fatal(err)
 	}
 	var kinds []string
@@ -217,7 +218,7 @@ func TestOverlongEventLineIsSkipped(t *testing.T) {
 	f := &fake{events: []string{huge, fmt.Sprintf(`{"type":"session.execution.succeeded","created":1,"data":{%s}}`, s)}}
 	c := serve(t, f)
 	var got []Entry
-	if err := c.Events(context.Background(), session, func(e Entry) { got = append(got, e) }); err != nil {
+	if err := c.Events(context.Background(), session, func(e Entry) { got = append(got, e) }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Kind != State || got[0].Status != "idle" {

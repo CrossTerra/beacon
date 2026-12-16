@@ -6,11 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,12 +74,13 @@ type workLoop struct {
 // WorkLoopHandler starts and stops the person's work loop (DEC-112). It shares the run handler's
 // settings, environment, checkout claims and supervisor.
 type WorkLoopHandler struct {
-	runs   *RunHandler
-	state  string
-	beacon string
-	now    func() time.Time
-	mu     sync.Mutex
-	loop   *workLoop
+	runs      *RunHandler
+	state     string
+	beacon    string
+	now       func() time.Time
+	wakeEvery time.Duration // from settings; zero turns interval wake-ups off
+	mu        sync.Mutex
+	loop      *workLoop
 }
 
 // NewWorkLoopHandler returns nil when the owner has not configured a work loop.
@@ -85,7 +88,7 @@ func NewWorkLoopHandler(runs *RunHandler, state, beacon string, now func() time.
 	if runs == nil || runs.settings.WorkLoop == nil || beacon == "" {
 		return nil
 	}
-	return &WorkLoopHandler{runs: runs, state: state, beacon: beacon, now: now}
+	return &WorkLoopHandler{runs: runs, state: state, beacon: beacon, now: now, wakeEvery: runs.settings.WorkLoop.Wake()}
 }
 
 // Propose records Beacon's proposal to start the work loop with the current settings.
@@ -360,21 +363,33 @@ func (h *WorkLoopHandler) start(ctx context.Context, loop *workLoop, agent, mode
 		_ = loop.run.Stop()
 		return "instructions_unavailable"
 	}
-	// One subscription, reconnected until the job ends, started before the first message so its events
-	// are not missed.
+	// One subscription, reconnected until the job ends. The server does not replay events, so the first
+	// message waits until the stream is open.
+	connected := make(chan struct{})
+	var once sync.Once
 	go func() {
 		for ctx.Err() == nil {
-			_ = loop.client.Events(ctx, session, func(e opencodeserver.Entry) { h.record(loop, e) })
+			_ = loop.client.Events(ctx, session, func(e opencodeserver.Entry) { h.record(loop, e) },
+				func() { once.Do(func() { close(connected) }) })
 			select {
 			case <-ctx.Done():
 			case <-time.After(time.Second):
 			}
 		}
 	}()
+	select {
+	case <-connected:
+	case <-ctx.Done():
+		return "server_unavailable"
+	case <-time.After(workLoopReadyWait):
+		_ = loop.run.Stop()
+		return "events_unavailable"
+	}
 	if _, err := loop.client.Prompt(ctx, session, WorkLoopOpening, opencodeserver.Queue); err != nil {
 		_ = loop.run.Stop()
 		return "prompt_unavailable"
 	}
+	go h.wake(ctx, loop)
 	return ""
 }
 
@@ -456,4 +471,71 @@ func (h *WorkLoopHandler) Send(session, text string, d opencodeserver.Delivery) 
 	defer cancel()
 	_, err := l.client.Prompt(ctx, session, text, d)
 	return err
+}
+
+// workLoopWakePoll is how often the wake-up watcher looks at the loop and the journal.
+var workLoopWakePoll = 10 * time.Second
+
+// proposalEnded reports whether a proposal has reached an outcome the loop should hear about: a final
+// status, a run that finished or failed, or a review loop that ended.
+func proposalEnded(v approval.View) bool {
+	switch v.Status {
+	case "declined", "withdrawn", "expired", "failed", "blocked", approval.MergeMergedOtherwise, approval.MergeClosed, approval.LoopEnded:
+		return true
+	case "executed":
+		return v.Type != approval.Run || v.RunOutcome.Kind == approval.RunnerFinished || v.RunOutcome.Kind == approval.RunnerFailed
+	}
+	return false
+}
+
+// wake queues fixed-text messages built only from Beacon's journal while the loop is idle (DEC-115): the
+// proposals it made that ended, or, with nothing new, that the wake interval passed. No text from Signal,
+// providers or agents is copied in. Command permits are left out: the gate hands the loop their answers.
+func (h *WorkLoopHandler) wake(ctx context.Context, loop *workLoop) {
+	told := map[string]bool{}
+	quiet := h.now()
+	tick := time.NewTicker(workLoopWakePoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		h.mu.Lock()
+		state, interval := loop.state, h.wakeEvery
+		h.mu.Unlock()
+		now := h.now()
+		if state != "idle" {
+			quiet = now
+			continue
+		}
+		var news []string
+		for _, v := range h.runs.journal.ProposalsBy(loop.job) {
+			if v.Type == approval.CommandPermit || told[v.ID] || !proposalEnded(v) {
+				continue
+			}
+			told[v.ID] = true
+			status := v.Status
+			if v.Type == approval.Run && v.RunOutcome.Kind != "" {
+				status = string(v.RunOutcome.Kind)
+			} else if v.Type == approval.ReviewLoop && v.LoopState != nil && v.LoopState.Outcome != "" {
+				status = v.LoopState.Outcome
+			}
+			news = append(news, fmt.Sprintf("%s (%s) %s", v.ID, v.Type, status))
+		}
+		text := ""
+		switch {
+		case len(news) > 0:
+			text = "Beacon: proposals you made have ended: " + strings.Join(news, "; ") + ". Check them with beacon_action_status and carry on."
+		case interval > 0 && now.Sub(quiet) >= interval:
+			text = "Beacon: " + interval.String() + " passed with nothing new. Look for work."
+		}
+		if text == "" {
+			continue
+		}
+		if _, err := loop.client.Prompt(ctx, loop.session, text, opencodeserver.Queue); err == nil {
+			quiet = now
+		}
+	}
 }

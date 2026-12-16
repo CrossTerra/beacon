@@ -144,6 +144,11 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 		t.Fatal("a work loop without a Beacon executable")
 	}
 	h := NewWorkLoopHandler(runs, state, "/usr/bin/true", now)
+	if h.wakeEvery != DefaultWakeMinutes*time.Minute {
+		t.Fatalf("wake interval %v", h.wakeEvery)
+	}
+	workLoopWakePoll, h.wakeEvery = 50*time.Millisecond, 0 // no interval wake-ups until the test asks
+	t.Cleanup(func() { workLoopWakePoll = 10 * time.Second })
 	p, err := h.Propose(j)
 	checkWorktreeFixture(t, err)
 	if p.Agent != approval.WorkLoopAgent || p.Params["agent"] != "work-loop" || p.WindowEligible() || p.BatchEligible() || !p.SignalLocalOnly {
@@ -210,6 +215,45 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 	waitFor("the message's reply", func(s WorkLoopStatus) bool {
 		for _, e := range s.Entries {
 			if e.Text == "fake reply to: Work on the flaky test first." {
+				return true
+			}
+		}
+		return false
+	})
+	// A proposal the loop made that ends wakes it with Beacon's own facts; one from elsewhere does not.
+	h.mu.Lock()
+	job := h.loop.job
+	h.mu.Unlock()
+	post := approval.Request{Type: approval.Post, Agent: "loop", Reason: "r", Params: approval.Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "hi"}}
+	mine, err := j.Add(post, approval.PeerLabel{RunID: job}, now())
+	checkWorktreeFixture(t, err)
+	other, err := j.Add(post, approval.PeerLabel{}, now())
+	checkWorktreeFixture(t, err)
+	if mine.BatchEligible() {
+		t.Fatal("a proposal from the work loop can join a batch")
+	}
+	checkWorktreeFixture(t, j.Decline(other.ID, "", now()))
+	checkWorktreeFixture(t, j.Decline(mine.ID, "Not now.", now()))
+	wakeText := "Beacon: proposals you made have ended: " + mine.ID + " (slack.post) declined. Check them with beacon_action_status and carry on."
+	waitFor("the wake-up", func(s WorkLoopStatus) bool {
+		for _, e := range s.Entries {
+			if e.Text == "fake reply to: "+wakeText {
+				return true
+			}
+		}
+		return false
+	})
+	for _, e := range h.Status().Entries {
+		if strings.Contains(e.Text, other.ID) || strings.Contains(e.Text, "Not now.") {
+			t.Fatal("a wake-up named another proposal or copied the note")
+		}
+	}
+	h.mu.Lock()
+	h.wakeEvery = 100 * time.Millisecond
+	h.mu.Unlock()
+	waitFor("the interval wake-up", func(s WorkLoopStatus) bool {
+		for _, e := range s.Entries {
+			if strings.HasPrefix(e.Text, "fake reply to: Beacon: ") && strings.HasSuffix(e.Text, "passed with nothing new. Look for work.") {
 				return true
 			}
 		}

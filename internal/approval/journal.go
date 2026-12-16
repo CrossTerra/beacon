@@ -824,6 +824,23 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 	return pending, nil
 }
 
+// ProposalsBy lists the views of proposals a supervised run made, in journal order. The work loop reads it
+// to wake itself when its own proposals end (DEC-115).
+func (j *Journal) ProposalsBy(runID string) []View {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if runID == "" {
+		return nil
+	}
+	var out []View
+	for _, s := range j.order {
+		if s.Peer.RunID == runID {
+			out = append(out, s.snapshot())
+		}
+	}
+	return out
+}
+
 // Expire updates the journal even with no client reading it. It also wakes waiters and delivery.
 func (j *Journal) Expire(at time.Time) error {
 	j.mu.Lock()

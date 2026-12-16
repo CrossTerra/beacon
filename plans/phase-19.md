@@ -1,8 +1,9 @@
 # Phase 19 — The work loop
 
-Status: slices 1 and 2 built (settings, the Beacon-built environment for the loop and every run, starting with a
+Status: slices 1 to 3 built (settings, the Beacon-built environment for the loop and every run, starting with a
 passkey, the session and its fixed instructions, the transcript, the Work loop page, stop; messages with a passkey,
-DEC-113). Slice 3 (wake-ups, DEC-115; the batch mark, DEC-114; injected person and playbook instructions) planned.
+DEC-113; wake-ups, DEC-115; supervised runs' proposals out of batches, DEC-114). Slice 4, injecting the person's
+instructions and the released playbook (scope 4), planned.
 DEC-112 to DEC-115. Depends on phase 18 (the OpenCode gate), agent runs and
 supervision (DEC-59, DEC-77), the session playbook (DEC-75) and question-answer presence assertions (DEC-69).
 
@@ -83,15 +84,15 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
    be delivered is never retried automatically.
 
 7. **Wake-ups from Beacon's own data (DEC-115).** When the loop is idle, Beacon queues fixed-text messages built
-   only from its journal: a proposal the loop made has ended (its ID and final status), a command its gate held
-   was answered, or a configurable interval (default 30 minutes) passed with nothing else. No text from Signal,
-   providers or other agents is copied into a wake-up.
+   only from its journal: proposals the loop made that ended (IDs, types and outcomes), or a configurable interval
+   (default 30 minutes) passed with nothing else. Held commands are left out: the loop waits on them and the gate
+   hands it the answer. No text from Signal, providers or other agents is copied into a wake-up.
 
-8. **New work always asks (DEC-114).** Proposals attributed to the work loop's job (the supervisor attributes
-   the gate's and `beacon mcp`'s socket connections by process, as for runs) carry a journal mark, set at commit
-   and checked on replay, that keeps them out of ordinary batches, window opening sheets and standing dispatch,
-   whatever `approval_required` says. Each needs its own approval. Command permits from the loop are unaffected:
-   they are already never window-eligible and batch only with permits.
+8. **New work always asks (DEC-114).** The supervisor attributes the gate's and `beacon mcp`'s socket
+   connections to the loop's job, as for runs, and approve-all already excludes proposals from supervised runs
+   (DEC-51). A proposal from any supervised run also never joins an ordinary batch, so each needs its own approval
+   whatever `approval_required` says. The proposal's recorded peer is the evidence; no new mark is needed. Command
+   permits still batch with each other.
 
 9. **Docs.** A new `docs/work-loop.md`; the trust model (what the loop can do, the message and start
    assertions, what reaches it); go-approvals (the action, the page, the challenge kinds); supervision (the job);

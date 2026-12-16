@@ -194,8 +194,9 @@ func validKey(key string) bool {
 }
 
 // Events reads the server's event stream until ctx ends or the stream closes, passing the session's
-// transcript entries to fn in order.
-func (c *Client) Events(ctx context.Context, session string, fn func(Entry)) error {
+// transcript entries to fn in order. connected, if not nil, is called once the stream is open: the server
+// does not replay earlier events, so send a message only after it.
+func (c *Client) Events(ctx context.Context, session string, fn func(Entry), connected func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/event", nil)
 	if err != nil {
 		return err
@@ -209,6 +210,9 @@ func (c *Client) Events(ctx context.Context, session string, fn func(Entry)) err
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return Error{resp.StatusCode}
+	}
+	if connected != nil {
+		connected()
 	}
 	p := newParser(session)
 	r := bufio.NewReaderSize(resp.Body, 64<<10)

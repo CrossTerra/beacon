@@ -20,8 +20,8 @@ Add a `work_loop` object to the approval service's private `agent-runs.json` ([c
   skills and agent definitions. Use the playbook repository.
 - `model` names a configured model.
 - `agent` (optional) names an OpenCode agent the checkout defines. Without it, OpenCode's default agent runs.
-- `wake_minutes` (optional, 0 to 1440, default 30) is how often Beacon will wake an idle loop; 0 turns interval
-  wake-ups off. Wake-ups are not built yet (phase 19 slice 3).
+- `wake_minutes` (optional, 0 to 1440, default 30) is how long an idle loop waits before Beacon wakes it with
+  nothing new; 0 turns interval wake-ups off.
 
 The loop runs as you, with OpenCode's own configuration and sign-in under your home directory, like an approved
 run. Beacon passes no service environment variables, so model credentials must be in OpenCode's own sign-in, not
@@ -70,8 +70,22 @@ refuses requests without it. Otherwise the environment is the fixed run environm
 ([agent runs](go-approvals.md#agent-runs-and-checkouts)).
 
 Processes the loop starts, including the gate's `beacon act` calls and `beacon mcp`, are attributed to the loop's
-job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, and
-`start_session` gives them the released playbook without your personal digest.
+job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, never join
+an ordinary batch (DEC-114), and `start_session` gives them the released playbook without your personal digest.
+Command permits from the loop still batch with each other.
+
+## Wake-ups
+
+When the loop is idle, Beacon checks about every ten seconds and queues one fixed message built only from its
+own journal (DEC-115):
+
+- proposals the loop made that have ended: their IDs, types and outcomes (a run's finish or failure, a review
+  loop's outcome, or a final status such as `declined`), asking it to check them with `beacon_action_status`;
+- otherwise, once the wake interval has passed with nothing new, a message that the time passed and to look for
+  work.
+
+No text from Signal, providers, notes or agents is copied into a wake-up. Command permits are left out: the loop
+is waiting on those tool calls, and the gate hands it the answer.
 
 ## Instructions
 
@@ -88,6 +102,6 @@ loop does not need to fetch them, is phase 19 scope 4 and not built yet.
 
 ## Not built yet
 
-Phase 19 continues with wake-ups from Beacon's own journal (DEC-115), the journal mark that keeps the loop's
-proposals out of ordinary batches (DEC-114), and your instructions injected into the session. Older Beacon builds
+Phase 19 continues with your standing instructions and the released playbook injected into the session as
+instruction entries. Older Beacon builds
 cannot read a journal that holds work loop messages; do not downgrade after sending one.

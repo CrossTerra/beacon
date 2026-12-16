@@ -37,7 +37,8 @@ and stops all subsequent launches; a builder may already have pushed before a re
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
 write by a Beacon action handler or `agent.run` launch needs a passkey assertion covering that request unless
 covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all, reviewed GitHub merges and
-Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
+Slack posts can share one batch assertion, unless a supervised run proposed them: each of those needs its own
+(DEC-114). So can the runs Beacon itself proposes to
 [resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
 Applying a rules proposal or confirming a playbook claim always needs its own assertion. A
@@ -1071,7 +1072,8 @@ ordinary Signal forwarding.
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts, or Beacon's own resume runs among themselves, share an ordinary batch assertion (up to ten). Rules
+      and posts not proposed by a supervised run, or Beacon's own resume runs among themselves, share an ordinary
+      batch assertion (up to ten). Rules
       changes always need their own assertion.
       The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
