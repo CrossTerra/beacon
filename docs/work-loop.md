@@ -108,6 +108,20 @@ The loop's instructions come in layers:
 Writing your standing instructions and the released playbook into the session as instruction entries, so the
 loop does not need to fetch them, is phase 19 scope 4 and not built yet.
 
+## End-to-end test
+
+`TestE2EWorkLoopOpenCode` in `internal/approvalserve` runs the loop with the real OpenCode and a model. It skips
+unless its variables are set (see the test's comment): an empty private directory, a home where OpenCode is signed
+in to the model's provider, the OpenCode and Beacon executables, a playbook checkout and a model. It never uses
+your Beacon service, configuration or Keychain: the service runs in fixture state on a loopback port, runs get the
+fixture home, and a synthetic passkey approves.
+
+The test starts the loop through review, sends it a task with the passkey (fix a failing test in a fixture
+repository with a local remote, push a branch, no pull request), approves the one coder run the loop proposes,
+allows only `git push [-u] origin fix-add` permits and declines everything else. It passes when the pushed branch
+passes its test, the push went through an allowed permit, and the loop was woken with the run's end and reported.
+A run takes about a minute.
+
 ## Not built yet
 
 Phase 19 continues with your standing instructions and the released playbook injected into the session as

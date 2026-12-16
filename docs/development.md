@@ -124,6 +124,11 @@ collector-only file, which uses the same entry command and does not use the stop
 runs sequentially against the same fixture and origin: they use fresh local state and event keys but reclaim
 the same fixture lease. The second-instance case still uses a different lease holder.
 
+## Work loop end-to-end test
+
+`TestE2EWorkLoopOpenCode` runs the [work loop](work-loop.md#end-to-end-test) with the real OpenCode and calls a
+model, so it is opt-in and not run in CI.
+
 ## Reading review diagnostics
 
 These commands are for the operator on an installed service, or for inspecting disposable fixture logs.

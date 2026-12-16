@@ -54,7 +54,20 @@ type runClaim struct {
 
 func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
 	u, err := user.Current()
-	if err != nil || u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
+	if err != nil {
+		return nil, errors.New("could not identify the local run account")
+	}
+	return NewRunHandlerFor(ctx, s, state, j, sup, now, RunAccount{Username: u.Username, Home: u.HomeDir})
+}
+
+// RunAccount is the user name and home directory runs get.
+type RunAccount struct{ Username, Home string }
+
+// NewRunHandlerFor gives runs the named account's home instead of the service user's. The service uses
+// NewRunHandler; fixtures use this so runs never read the person's own configuration.
+func NewRunHandlerFor(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time, a RunAccount) (*RunHandler, error) {
+	u := struct{ Username, HomeDir string }{a.Username, a.Home}
+	if u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
 		return nil, errors.New("could not identify the local run account")
 	}
 	osName := runtime.GOOS

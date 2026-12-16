@@ -53,6 +53,10 @@ type Options struct {
 	ProviderTransport func([]string) http.RoundTripper
 	BeaconBuild       approval.BeaconBuild
 	CollectorPeer     *CollectorPeer
+	// Test seams for fixture runs: the account runs get instead of the service user's, and the Beacon
+	// executable the gate and beacon mcp run instead of this process's.
+	RunAccount       *actionexec.RunAccount
+	BeaconExecutable string
 }
 
 type diagnosticWriter struct {
@@ -181,10 +185,18 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return err
 		}
 		if runSettings != nil {
-			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
+			if opts.RunAccount != nil {
+				runs, err = actionexec.NewRunHandlerFor(ctx, *runSettings, opts.StateDir, j, sup, opts.Now, *opts.RunAccount)
+			} else {
+				runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
+			}
 			if err == nil {
 				runFailed = runs.Failed()
-				if beacon := beaconExecutable(); beacon != "" {
+				beacon := opts.BeaconExecutable
+				if beacon == "" {
+					beacon = beaconExecutable()
+				}
+				if beacon != "" {
 					runs.UseBeaconConfig(opts.StateDir, beacon)
 					workLoop = actionexec.NewWorkLoopHandler(runs, opts.StateDir, beacon, opts.Now)
 				}
