@@ -26,6 +26,6 @@ func beaconExecutable() string {
 
 func workLoopView(s actionexec.WorkLoopStatus) review.WorkLoopView {
 	return review.WorkLoopView{Checkout: s.Settings.Checkout, Model: s.Settings.Model, Agent: s.Settings.Agent,
-		Wake: s.Settings.Wake(), State: s.State, Proposal: s.Proposal, Started: s.Started, Cost: s.Cost,
+		Wake: s.Settings.Wake(), State: s.State, Proposal: s.Proposal, Session: s.Session, Started: s.Started, Cost: s.Cost,
 		Problem: s.Problem, Entries: s.Entries}
 }

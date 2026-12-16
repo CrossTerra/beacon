@@ -16,6 +16,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/opencodeserver"
 	"github.com/CrossTerra/beacon/internal/supervisor"
 )
 
@@ -201,6 +202,19 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 	if s.Cost != 0.25 || s.Session != fakeSession || s.Proposal != p.ID {
 		t.Fatalf("status %+v", s)
 	}
+	// A message the person confirmed reaches the session; one for another session does not.
+	if err := h.Send("ses_other01", "hello", opencodeserver.Queue); err == nil {
+		t.Fatal("sent to another session")
+	}
+	checkWorktreeFixture(t, h.Send(fakeSession, "Work on the flaky test first.", opencodeserver.Steer))
+	waitFor("the message's reply", func(s WorkLoopStatus) bool {
+		for _, e := range s.Entries {
+			if e.Text == "fake reply to: Work on the flaky test first." {
+				return true
+			}
+		}
+		return false
+	})
 	log, err := os.ReadFile(filepath.Join(checkout, "fake-opencode.log"))
 	checkWorktreeFixture(t, err)
 	for _, want := range []string{

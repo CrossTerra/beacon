@@ -44,6 +44,13 @@ transcript, newest first.
   changes. Reasoning and streaming deltas are not kept. Entries are agent output, escaped and labelled as untrusted.
   Beacon keeps the latest 500 in memory and appends them to `work-loop/<job>/transcript.jsonl` (`0600`, up to
   10 MB) in the state directory.
+- **Send with passkey…** sends a message into the running loop (DEC-113): up to 4,000 characters, delivered as
+  **Queue** (when the loop is idle) or **Steer** (into its current turn). It needs a passkey session; a
+  `beacon open` session cannot send. Beacon freezes the text, the delivery and the loop's OpenCode session, and
+  one presence assertion binds them (`work_loop_message`, with the text's SHA-256). Beacon journals the message
+  locally before posting it, then journals whether OpenCode accepted it. A message is attempted once: a reused
+  assertion, a changed text, or a loop that stopped or restarted since the review sends nothing, and a failed post
+  is never retried. Messages stay on the machine; nothing is sent to Signal.
 - **Stop the work loop** needs only a signed-in session: it interrupts the session and stops the job.
 - One loop runs at a time. Its checkout is claimed while it runs, so no `agent.run` starts in the same directory.
 - A service restart stops the loop like any run. It does not restart by itself: start it again.
@@ -81,6 +88,6 @@ loop does not need to fetch them, is phase 19 scope 4 and not built yet.
 
 ## Not built yet
 
-Phase 19 continues with messages to the loop confirmed by your passkey (DEC-113), wake-ups from Beacon's own
-journal (DEC-115), the journal mark that keeps the loop's proposals out of ordinary batches (DEC-114), and your
-instructions injected into the session.
+Phase 19 continues with wake-ups from Beacon's own journal (DEC-115), the journal mark that keeps the loop's
+proposals out of ordinary batches (DEC-114), and your instructions injected into the session. Older Beacon builds
+cannot read a journal that holds work loop messages; do not downgrade after sending one.

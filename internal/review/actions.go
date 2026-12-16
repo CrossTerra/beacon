@@ -46,6 +46,10 @@ type Actions struct {
 	WorkLoop      func() WorkLoopView
 	StartWorkLoop func() (string, error)
 	StopWorkLoop  func() error
+	// RecordWorkLoopMessage journals a passkey-confirmed message before SendWorkLoopMessage posts it to
+	// the loop's session (DEC-113). Neither retries.
+	RecordWorkLoopMessage func(text, delivery string, at time.Time) error
+	SendWorkLoopMessage   func(session, text, delivery string) error
 	// AllowPermit approves one frozen command permit by a click under the open window, with the session's
 	// passkey credential and the window's sequence as evidence.
 	AllowPermit       func(f approval.Frozen, credentialID []byte, window int64) error

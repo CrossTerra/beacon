@@ -1390,6 +1390,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
 	}
+	if e.Kind == workLoopMessageKind || e.Kind == workLoopMessageResultKind {
+		return j.foldWorkLoopMessage(e)
+	}
 	if e.Kind == "decision_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == "" && decisionAssertionKind(e.Note)
 	}

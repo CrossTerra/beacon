@@ -2,6 +2,7 @@ package approval
 
 import (
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -66,3 +67,55 @@ func validWorkLoopProposal(p Proposal) bool {
 // PresenceApproved reports the action types approved with a presence assertion, without PRF or the
 // write vault: command permits (DEC-111) and the work loop's start (DEC-112).
 func (a Action) PresenceApproved() bool { return a == CommandPermit || a == WorkLoop }
+
+// WorkLoopMessageMax is the most characters one message to the work loop may have.
+const WorkLoopMessageMax = 4_000
+
+// ValidWorkLoopMessage reports whether text and delivery can be sent to the work loop.
+func ValidWorkLoopMessage(text, delivery string) bool {
+	return (delivery == "steer" || delivery == "queue") && (field{max: WorkLoopMessageMax}).matches(text) && strings.TrimSpace(text) != ""
+}
+
+// RecordWorkLoopMessage journals a message the person confirmed with a presence assertion, before Beacon
+// posts it to the work loop (DEC-113). The text stays in the local journal; nothing is sent to Signal.
+func (j *Journal) RecordWorkLoopMessage(text, delivery string, at time.Time) error {
+	if !ValidWorkLoopMessage(text, delivery) {
+		return Invalid("/message")
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() || j.isStopping() || !j.passkeys.active() {
+		return ErrTransition
+	}
+	return j.commit(frame{Kind: workLoopMessageKind, At: at.UnixMilli(), Reason: delivery, Note: text})
+}
+
+// RecordWorkLoopMessageResult journals whether OpenCode accepted the last recorded message. Beacon never
+// retries an undelivered one.
+func (j *Journal) RecordWorkLoopMessageResult(delivered bool, at time.Time) error {
+	reason := "not_delivered"
+	if delivered {
+		reason = "delivered"
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() || j.isStopping() {
+		return ErrTransition
+	}
+	return j.commit(frame{Kind: workLoopMessageResultKind, At: at.UnixMilli(), Reason: reason})
+}
+
+const (
+	workLoopMessageKind       = "work_loop_message"
+	workLoopMessageResultKind = "work_loop_message_result"
+)
+
+func (j *Journal) foldWorkLoopMessage(e frame) bool {
+	if e.Seq != 0 || e.ID != "" || e.Nonce != "" {
+		return false
+	}
+	if e.Kind == workLoopMessageKind {
+		return j.passkeys.active() && ValidWorkLoopMessage(e.Note, e.Reason)
+	}
+	return e.Note == "" && (e.Reason == "delivered" || e.Reason == "not_delivered")
+}

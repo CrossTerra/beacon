@@ -174,7 +174,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 16 | [Start with what matters, and follow many proposals at once](phase-16.md) (DEC-97 to DEC-99) | proposed | 13 |
 | 17 | [The review loop: one approval from brief to merge](phase-17.md) (DEC-100 to DEC-109) | proposed | 13, 16 |
 | 18 | [Command permits for the OpenCode gate](phase-18.md) (DEC-111) | built; live use unverified | DEC-47, DEC-69, DEC-110 |
-| 19 | [The work loop](phase-19.md) (DEC-112 to DEC-115) | slice 1 built | 18, DEC-59, DEC-75, DEC-77 |
+| 19 | [The work loop](phase-19.md) (DEC-112 to DEC-115) | slices 1 and 2 built | 18, DEC-59, DEC-75, DEC-77 |
 | 20 | [The work grant: one approval per piece of work](phase-20.md) (DEC-116 to DEC-119) | proposed | 19, DEC-76, DEC-100 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work

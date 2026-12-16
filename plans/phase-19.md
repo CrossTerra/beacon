@@ -1,8 +1,8 @@
 # Phase 19 — The work loop
 
-Status: slice 1 built (settings, the Beacon-built environment for the loop and every run, starting with a passkey,
-the session and its fixed instructions, the transcript, the Work loop page, stop). Slices 2 (messages, DEC-113)
-and 3 (wake-ups, DEC-115; the batch mark, DEC-114; injected person and playbook instructions) planned.
+Status: slices 1 and 2 built (settings, the Beacon-built environment for the loop and every run, starting with a
+passkey, the session and its fixed instructions, the transcript, the Work loop page, stop; messages with a passkey,
+DEC-113). Slice 3 (wake-ups, DEC-115; the batch mark, DEC-114; injected person and playbook instructions) planned.
 DEC-112 to DEC-115. Depends on phase 18 (the OpenCode gate), agent runs and
 supervision (DEC-59, DEC-77), the session playbook (DEC-75) and question-answer presence assertions (DEC-69).
 

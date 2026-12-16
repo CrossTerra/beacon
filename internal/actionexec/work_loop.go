@@ -442,3 +442,18 @@ func (h *WorkLoopHandler) Stop() error {
 	}
 	return l.run.Stop()
 }
+
+// Send posts a message the person confirmed into the running loop's session (DEC-113). The caller has
+// journaled it first; an error is recorded as not delivered and never retried.
+func (h *WorkLoopHandler) Send(session, text string, d opencodeserver.Delivery) error {
+	h.mu.Lock()
+	l := h.loop
+	h.mu.Unlock()
+	if l == nil || l.state == "stopped" || l.session == "" || l.session != session {
+		return refusal("work_loop_not_running")
+	}
+	ctx, cancel := context.WithTimeout(h.runs.parent, 15*time.Second)
+	defer cancel()
+	_, err := l.client.Prompt(ctx, session, text, d)
+	return err
+}

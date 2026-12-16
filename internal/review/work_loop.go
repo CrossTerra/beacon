@@ -14,7 +14,7 @@ type WorkLoopView struct {
 	Checkout, Model, Agent string
 	Wake                   time.Duration
 	State                  string // "", starting, working, idle, failed, interrupted, stopped
-	Proposal               string
+	Proposal, Session      string
 	Started                time.Time
 	Cost                   float64
 	Problem                string

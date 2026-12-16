@@ -162,7 +162,9 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   runs as the person, like an approved run, in an environment Beacon builds: the gate and one `beacon mcp` server.
   Its OpenCode server listens on loopback with a per-start password held only in Beacon's memory; any same-user
   process can try the port but gets 401 without it. Processes it starts are attributed to its job, so their
-  proposals have a supervised run's restrictions. Stopping it needs only a session.
+  proposals have a supervised run's restrictions. Stopping it needs only a session. A message to the loop needs a
+  fresh presence assertion over its exact text, delivery and session
+  ([review](../internal/review/work_loop_message.go)); it is journaled before it is posted and never retried.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,

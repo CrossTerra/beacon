@@ -15,6 +15,15 @@
     <dt>Cost so far</dt><dd>{{.CostText}}</dd>{{end}}
   </dl>
   {{if .Running}}
+  {{if .Session}}<form method="post" action="/work-loop/message/prepare" class="work-loop-message">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="field">Message <textarea name="text" rows="3" maxlength="4000" required></textarea></label>
+    <fieldset><legend>Delivery</legend>
+      <label><input type="radio" name="delivery" value="queue" checked> Queue: when the loop is idle</label>
+      <label><input type="radio" name="delivery" value="steer"> Steer: into its current turn</label>
+    </fieldset>
+    <button class="button-primary" type="submit">Send with passkey…</button>
+  </form>{{end}}
   <form method="post" action="/work-loop/stop"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Stop the work loop</button></form>
   {{else}}
   <form method="post" action="/work-loop/start"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="button-primary" type="submit">Start the work loop…</button></form>
@@ -32,5 +41,37 @@
   </ol>
 </section>
 {{end}}
+{{template "end"}}
+{{end}}
+
+{{define "work-loop-message"}}
+{{template "head" "Message the work loop"}}
+<h1>Message the work loop</h1>
+<section class="panel" data-passkey>
+<p>Confirm this message with a fresh passkey assertion. Beacon records it, then {{if eq .Delivery "steer"}}sends it into the loop's current turn{{else}}queues it for when the loop is idle{{end}}.</p>
+<pre><bdi>{{visible .Text}}</bdi></pre>
+<p id="message-unavailable" data-passkey-unavailable>Passkey confirmation is unavailable in this browser.</p>
+<form id="message-form" data-passkey-form method="post" action="/work-loop/message/send">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="nonce">
+  <input type="hidden" name="credential_id">
+  <input type="hidden" name="client_data_json">
+  <input type="hidden" name="authenticator_data">
+  <input type="hidden" name="signature">
+  <button id="message-go" data-passkey-go type="button" hidden>Send with passkey</button>
+</form>
+<p id="message-status" data-passkey-status role="alert" hidden></p>
+<script data-passkey-options type="application/json" id="message-options">{{.Options}}</script>
+</section>
+<script src="/static/passkey.js" defer></script>
+<p><a href="/work-loop">Back to the work loop</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "work-loop-result"}}
+{{template "head" "Message the work loop"}}
+<h1>Message the work loop</h1>
+<p role="status">{{.}}</p>
+<p><a href="/work-loop">Back to the work loop</a></p>
 {{template "end"}}
 {{end}}

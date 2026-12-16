@@ -18,6 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/opencodeserver"
 	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
@@ -386,6 +387,12 @@ func Run(ctx context.Context, opts Options) (err error) {
 					return p.ID, err
 				}
 				controls.StopWorkLoop = workLoop.Stop
+				controls.RecordWorkLoopMessage = j.RecordWorkLoopMessage
+				controls.SendWorkLoopMessage = func(session, text, delivery string) error {
+					err := workLoop.Send(session, text, opencodeserver.Delivery(delivery))
+					_ = j.RecordWorkLoopMessageResult(err == nil, opts.Now())
+					return err
+				}
 			}
 			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {

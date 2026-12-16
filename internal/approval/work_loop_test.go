@@ -62,3 +62,27 @@ func TestWorkLoopOnlyBeaconProposesItAndOneAssertionApprovesIt(t *testing.T) {
 		t.Fatalf("the other proposal after replay: %s %v", w.Status, err)
 	}
 }
+
+func TestWorkLoopMessagesAreJournaledAndReplayed(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	dir := scratch(t)
+	j, err := OpenJournal(dir, at, "")
+	must(t, err)
+	if !errors.Is(j.RecordWorkLoopMessage("hello", "queue", at), ErrTransition) {
+		t.Fatal("recorded a message with no passkey enrolled")
+	}
+	must(t, EnrollPasskey(dir, 0, at, []byte("vault"), func([]byte) error { return nil }, func() error { return nil }))
+	for _, bad := range [][2]string{{"", "queue"}, {"   ", "queue"}, {"x", "now"}, {string(make([]rune, WorkLoopMessageMax+1)), "steer"}} {
+		if j.RecordWorkLoopMessage(bad[0], bad[1], at) == nil {
+			t.Errorf("recorded %q %q", bad[0], bad[1])
+		}
+	}
+	must(t, j.RecordWorkLoopMessage("Work on the flaky test first.", "steer", at))
+	must(t, j.RecordWorkLoopMessageResult(true, at))
+	must(t, j.RecordWorkLoopMessage("Then stop.", "queue", at))
+	must(t, j.RecordWorkLoopMessageResult(false, at))
+	must(t, j.Close())
+	j, err = OpenJournal(dir, at.Add(time.Minute), "")
+	must(t, err)
+	must(t, j.Close())
+}
