@@ -373,15 +373,13 @@ func (d *dispatcher) wakeQueue() {
 	}
 }
 
-// takeQueued removes a queued run, closing its pin if close is set.
-func (d *dispatcher) takeQueued(id string, close bool) {
+// dropQueued removes a queued run and closes its pin.
+func (d *dispatcher) dropQueued(id string) {
 	d.queueMu.Lock()
 	defer d.queueMu.Unlock()
 	for i, q := range d.queued {
 		if q.id == id {
-			if close {
-				_ = q.pin.Close()
-			}
+			_ = q.pin.Close()
 			d.queued = slices.Delete(d.queued, i, i+1)
 			return
 		}
@@ -427,9 +425,14 @@ func (d *dispatcher) startQueued() error {
 		if d.ctx.Err() != nil {
 			return nil
 		}
-		v, _, err := d.j.Get(q.id, d.now())
+		at := d.now()
+		v, _, err := d.j.Get(q.id, at)
 		if err != nil || v.CheckoutWait == nil || !v.CheckoutWait.Approved {
-			d.takeQueued(q.id, true) // expired, cancelled or no longer this journal's queue
+			d.dropQueued(q.id) // expired, cancelled or no longer this journal's queue
+			continue
+		}
+		if at.Before(v.CheckoutWait.ApprovedAt) {
+			// Wait for the clock rather than repeatedly taking and releasing the checkout.
 			continue
 		}
 		if !d.inFlight.TryLock() {
@@ -447,9 +450,12 @@ func (d *dispatcher) startQueued() error {
 // startQueuedRun takes the checkout with the reviewed pin, then starts the approved run as an
 // ordinary passkey-approved start. A checkout still in use leaves it queued.
 func (d *dispatcher) startQueuedRun(q queuedRun) error {
-	h, ok := d.handlers[approval.Run].(*actionexec.RunHandler)
+	h, ok := d.handlers[approval.Run].(interface {
+		actionexec.Handler
+		Reserve(*approval.Frozen, *supervisor.Directory) (func(), error)
+	})
 	if !ok {
-		d.takeQueued(q.id, true)
+		d.dropQueued(q.id)
 		return nil
 	}
 	release, err := h.Reserve(&q.frozen, q.pin)
@@ -459,17 +465,22 @@ func (d *dispatcher) startQueuedRun(q queuedRun) error {
 		}
 		return nil
 	}
-	d.takeQueued(q.id, true) // Reserve keeps its own copy of the pin
 	if errors.Is(err, approval.ErrStopping) {
+		d.dropQueued(q.id)
 		return nil
 	}
-	if release == nil {
-		release = func() {}
+	if release != nil {
+		defer release()
 	}
-	defer release()
 	v, startErr := d.j.StartAsserted(q.id, d.now())
+	if errors.Is(startErr, approval.ErrTransition) {
+		// The clock may have stepped back since selection. Keep the reviewed pin;
+		// the next pass either tries again or drops an expired or cancelled approval.
+		return nil
+	}
+	d.dropQueued(q.id) // Reserve keeps its own copy of the pin
 	switch {
-	case errors.Is(startErr, approval.ErrStopping), errors.Is(startErr, approval.ErrTransition):
+	case errors.Is(startErr, approval.ErrStopping):
 		return nil
 	case startErr != nil:
 		return startErr

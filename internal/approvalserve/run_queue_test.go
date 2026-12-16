@@ -11,9 +11,104 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/supervisor"
 )
+
+type queuedRunFixture struct {
+	stubHandler
+	reserve func(*supervisor.Directory) (func(), error)
+}
+
+func (h queuedRunFixture) Reserve(_ *approval.Frozen, pin *supervisor.Directory) (func(), error) {
+	return h.reserve(pin)
+}
+
+func TestQueuedRunSurvivesClockStepBeforeStart(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "starts within original window"
+		if expired {
+			name = "expires without starting"
+		}
+		t.Run(name, func(t *testing.T) {
+			at := proposedAt
+			now := func() time.Time { return at }
+			j, err := approval.OpenJournal(options(t).StateDir, at, "")
+			must(t, err)
+			defer j.Close()
+			pin, err := supervisor.PinDirectory(t.TempDir())
+			must(t, err)
+			defer pin.Close()
+
+			p, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture", Params: approval.Object{
+				"checkout": "repo", "model": "test/one", "prompt": "fixture",
+			}}, approval.PeerLabel{}, at)
+			must(t, err)
+			f, err := approval.Freeze(p, approval.Binding{Account: "local:fixture", Destination: approval.Object{
+				"checkout_id": "vol:1/inode:2", "branch": "main",
+			}}, "")
+			must(t, err)
+			must(t, j.ApproveAll([]approval.Frozen{f}, []byte("fixture"), nil, at))
+			must(t, j.QueueApprovedRun(p.ID, "", at))
+
+			reserves, releases, starts := 0, 0, 0
+			h := queuedRunFixture{
+				reserve: func(reviewed *supervisor.Directory) (func(), error) {
+					if reviewed != pin || !reviewed.MatchesPath() {
+						t.Fatal("the queue lost the reviewed checkout pin")
+					}
+					reserves++
+					if reserves == 1 {
+						// Move the clock after selection, just before StartAsserted samples it.
+						at = proposedAt.Add(-time.Second)
+					}
+					return func() { releases++ }, nil
+				},
+				stubHandler: stubHandler{run: func(_ context.Context, j *approval.Journal, v approval.View, _ keychain.Secret) error {
+					starts++
+					_, err := j.ClaimRunDispatch(v.ID, 42, at)
+					must(t, err)
+					return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply"}, at)
+				}},
+			}
+			d := newDispatcher(t.Context(), j, now, map[approval.Action]actionexec.Handler{approval.Run: h})
+			d.enqueue(queuedRun{id: p.ID, frozen: f, pin: pin})
+			defer d.closeQueue()
+
+			must(t, d.startQueued())
+			v, _, err := j.Get(p.ID, at)
+			must(t, err)
+			if reserves != 1 || releases != 1 || starts != 0 || v.Status != "approved" || v.CheckoutWait == nil ||
+				len(d.queued) != 1 || !pin.MatchesPath() {
+				t.Fatal("clock step did not retain the approval and reviewed pin while releasing the checkout claim")
+			}
+			must(t, d.startQueued())
+			if reserves != 1 || starts != 0 {
+				t.Fatal("retry reserved or started a checkout while the clock was still before approval")
+			}
+
+			at = proposedAt.Add(time.Second)
+			wantStatus, wantStarts := "executed", 1
+			if expired {
+				at = proposedAt.Add(10*time.Minute + time.Millisecond)
+				wantStatus, wantStarts = "expired", 0
+			}
+			must(t, d.startQueued())
+			must(t, d.startQueued())
+			v, _, err = j.Get(p.ID, at)
+			must(t, err)
+			if starts != wantStarts || v.Status != wantStatus || len(d.queued) != 0 || reserves != releases || pin.MatchesPath() {
+				t.Fatalf("after clock recovery: status=%s starts=%d reserves=%d releases=%d queued=%d", v.Status, starts, reserves, releases, len(d.queued))
+			}
+			if expired && v.TransitionReason != approval.StartWindowPassed {
+				t.Fatalf("expiry reason: %q", v.TransitionReason)
+			}
+		})
+	}
+}
 
 func actionStatus(t *testing.T, dir, id string) approval.Object {
 	t.Helper()

@@ -787,8 +787,9 @@ Beacon keeps the reviewed directory pin and records a local
 and **Queued: checkout in use** on its page and in **Incoming**. When any run or loop releases a checkout,
 Beacon takes the claim with the reviewed pin, makes the
 normal checks and starts the run as an ordinary passkey-approved start. A checkout still in use leaves it
-queued. If the checkout no longer matches the approval, the start fails with that code before launch. If the
-run cannot start within ten minutes of approval or before the proposal expires, the queue ends as `expired`,
+queued. If the clock steps back before the approval time, the run stays queued without extending its
+deadlines. If the checkout no longer matches the approval, the start fails with that code before launch. If
+the run cannot start within ten minutes of approval or before the proposal expires, the queue ends as `expired`,
 with reason `start_window_passed` or `proposal_expired`. Nothing launches. To try again, ask the proposer for
 a fresh proposal and approve it in a new review. A restart or shutdown expires it, as it expires any approval that
 did not start, and **Cancel queued run** ends it as `expired` with reason `cancelled_by_person`. Neither

@@ -74,10 +74,11 @@ func CheckoutHolderOf(err error) string {
 
 // CheckoutWait describes a run queued for its checkout. Local display and status only.
 type CheckoutWait struct {
-	Approved     bool   // approved individually; otherwise covered by approve-all
-	Holder       string // the proposal holding the checkout, when Beacon knows it
-	HolderRunner string // its runner ID, when the holder is a run
-	HolderOwner  string // the holder's proposing run, for status ownership checks
+	Approved     bool      // approved individually; otherwise covered by approve-all
+	Holder       string    // the proposal holding the checkout, when Beacon knows it
+	HolderRunner string    // its runner ID, when the holder is a run
+	HolderOwner  string    // the holder's proposing run, for status ownership checks
+	ApprovedAt   time.Time // earliest valid start for an individually approved run
 }
 
 // Refuse closes a pending run proposal with a final refusal found by review or approve-all
@@ -245,6 +246,7 @@ func (j *Journal) checkoutWait(s *proposalState) *CheckoutWait {
 		return nil
 	case s.Status == "approved" && s.runQueued:
 		w.Approved = true
+		w.ApprovedAt = s.approvedAt
 	case s.Status == "pending" && s.windowNotReady == WindowCheckoutBusy && j.window != nil && s.Peer.Window != nil &&
 		s.Peer.Window.Sequence == j.window.Sequence:
 	default:
