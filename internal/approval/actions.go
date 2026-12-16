@@ -30,7 +30,7 @@ const (
 	Lifetime = 24 * time.Hour
 )
 
-func (a Action) local() bool { return a == Run || a == Rules || a == CommandPermit }
+func (a Action) local() bool { return a == Run || a == Rules || a == CommandPermit || a == WorkLoop }
 
 // WindowEligible reports whether the action type can use approve-all.
 func (a Action) WindowEligible() bool { return a == Merge || a == PRCreate || a == Post || a == Run }
@@ -146,6 +146,7 @@ var destinationSchemas = map[Action]map[string]field{
 		"latest": {pattern: gmailID.pattern, optional: true}},
 	HubSpotDraft:  {"portal": positive, "template_id": positive, "updated_at": {max: 35}},
 	CommandPermit: {"program": {pattern: CommandProgram}},
+	WorkLoop:      {"checkout_id": label, "branch": pattern(branch)},
 }
 
 func (f field) matches(v any) bool {
@@ -189,7 +190,7 @@ func (f field) matches(v any) bool {
 // proposable reports whether a request can name this action type. The review loop's nested
 // statement has its own check instead of a flat field list.
 func (a Action) proposable() bool {
-	return paramsSchemas[a] != nil || a == ReviewLoop || a == CommandPermit
+	return paramsSchemas[a] != nil || a == ReviewLoop || a == CommandPermit || a == WorkLoop
 }
 
 func (a Action) ParamsSchema() Object {
@@ -198,6 +199,9 @@ func (a Action) ParamsSchema() Object {
 	}
 	if a == CommandPermit {
 		return commandParamsSchema()
+	}
+	if a == WorkLoop {
+		return workLoopParamsSchema()
 	}
 	fields := paramsSchemas[a]
 	if fields == nil {
@@ -273,6 +277,9 @@ func (a Action) CheckParams(o Object) error {
 	}
 	if a == CommandPermit {
 		return checkPermitParams(o)
+	}
+	if a == WorkLoop {
+		return checkWorkLoopParams(o)
 	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err

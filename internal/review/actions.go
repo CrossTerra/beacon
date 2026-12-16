@@ -41,6 +41,11 @@ type Actions struct {
 	StopRun                  func(string) error
 	// Command rules for the OpenCode gate (DEC-111). SaveCommandRule is called only after a verified
 	// assertion bound the rule's statement. Nil leaves the controls off.
+	// The work loop (DEC-112). Nil when the owner has not configured it. StartWorkLoop records Beacon's
+	// proposal to start it, which still needs a passkey; StopWorkLoop only removes authority.
+	WorkLoop      func() WorkLoopView
+	StartWorkLoop func() (string, error)
+	StopWorkLoop  func() error
 	// AllowPermit approves one frozen command permit by a click under the open window, with the session's
 	// passkey credential and the window's sequence as evidence.
 	AllowPermit       func(f approval.Frozen, credentialID []byte, window int64) error

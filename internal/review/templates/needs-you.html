@@ -9,6 +9,7 @@
       <div>
         <nav class="home-menu-nav" aria-label="Beacon feeds">{{template "home-feed-links"}}</nav>
         <a href="">Refresh</a>
+        {{if .WorkLoop}}<a href="/work-loop">Work loop</a>{{end}}
         {{if .Settings}}<a href="/settings">Settings</a>{{end}}<a href="/passkeys/new">Register passkey</a>
         {{if .PlaybookConfigured}}<a href="/playbook/owners?scope=org">Organization owners</a><a href="/playbook/owners?scope=role%3Aengineering">Engineering owners</a>{{end}}
         {{if .OwnDrafts}}<a href="/playbook/mine">Your drafts</a>{{end}}

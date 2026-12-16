@@ -251,6 +251,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/settings/begin", "/settings/save":
 			s.changeCredentials(w, r)
 			return
+		case "/work-loop/start":
+			s.startWorkLoop(w, r)
+			return
+		case "/work-loop/stop":
+			s.stopWorkLoop(w, r)
+			return
 		case "/permit/allow":
 			s.allowPermitByClick(w, r, sess)
 			return
@@ -312,6 +318,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/settings":
 		s.showSettings(w, r)
+		return
+	case "/work-loop":
+		s.showWorkLoop(w, r)
 		return
 	}
 	s.sessionRequests.RLock()

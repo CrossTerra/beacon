@@ -1,0 +1,86 @@
+# The work loop
+
+The work loop is one long-lived OpenCode session that finds work and proposes it through Beacon (DEC-112,
+[phase 19](../plans/phase-19.md)). Beacon starts it, shows it and stops it, and builds its environment: the
+[OpenCode gate](opencode-gate.md), one `beacon mcp` server and the checkout's own `AGENTS.md`.
+
+## Set it up
+
+Add a `work_loop` object to the approval service's private `agent-runs.json` ([configuration](configuration.md#work-loop-settings)):
+
+```json
+{
+  "models": ["anthropic/claude-sonnet-5"],
+  "checkouts": [{"name": "playbook", "path": "/Users/you/Repos/playbook"}],
+  "work_loop": {"checkout": "playbook", "model": "anthropic/claude-sonnet-5", "agent": "work-loop", "wake_minutes": 30}
+}
+```
+
+- `checkout` names a configured checkout: the loop runs there, so OpenCode loads that checkout's `AGENTS.md`,
+  skills and agent definitions. Use the playbook repository.
+- `model` names a configured model.
+- `agent` (optional) names an OpenCode agent the checkout defines. Without it, OpenCode's default agent runs.
+- `wake_minutes` (optional, 0 to 1440, default 30) is how often Beacon will wake an idle loop; 0 turns interval
+  wake-ups off. Wake-ups are not built yet (phase 19 slice 3).
+
+The loop runs as you, with OpenCode's own configuration and sign-in under your home directory, like an approved
+run. Beacon passes no service environment variables, so model credentials must be in OpenCode's own sign-in, not
+only in a shell variable such as `ANTHROPIC_API_KEY`. Restart the service after editing the file.
+
+## Start, watch, stop
+
+The **Work loop** page (in the home menu) shows the settings, the loop's state, its cost so far and its
+transcript, newest first.
+
+- **Start the work loop…** records Beacon's own `agent.work_loop` proposal and opens its review: the checkout,
+  branch, path, model and agent. One presence assertion with your passkey (no PRF, no write vault) approves it.
+  It never joins a batch, an approve-all window or standing dispatch, and no socket peer or MCP tool can propose
+  the type.
+- Once approved, Beacon writes its OpenCode configuration (below), starts `opencode serve` on `127.0.0.1` with a
+  free port as one supervised job, and waits for it to answer. It creates the session in the checkout with the
+  configured model and agent, writes the fixed `beacon` instruction entry, and queues the opening message,
+  "Start your work loop."
+- The transcript records the agent's finished text, tool calls and their results, message deliveries and state
+  changes. Reasoning and streaming deltas are not kept. Entries are agent output, escaped and labelled as untrusted.
+  Beacon keeps the latest 500 in memory and appends them to `work-loop/<job>/transcript.jsonl` (`0600`, up to
+  10 MB) in the state directory.
+- **Stop the work loop** needs only a signed-in session: it interrupts the session and stops the job.
+- One loop runs at a time. Its checkout is claimed while it runs, so no `agent.run` starts in the same directory.
+- A service restart stops the loop like any run. It does not restart by itself: start it again.
+
+## The loop's environment
+
+Before every launch, of the work loop and of every `agent.run`, Beacon writes, under its private state directory:
+
+- `opencode/gate/`: the gate plugin this Beacon binary was built with (it is embedded in the binary);
+- `opencode/opencode.json`: `plugins` naming that directory, and one MCP server, `signal`, running this Beacon
+  executable's `mcp --state-dir <state>`.
+
+The process gets `OPENCODE_CONFIG` naming that file, which OpenCode merges over your own configuration, and
+`BEACON_BIN` and `BEACON_STATE_DIR`, so the gate calls this Beacon and this state directory. The loop also gets
+`OPENCODE_SERVER_PASSWORD`, 32 random bytes generated for each start and held only in memory; the server
+refuses requests without it. Otherwise the environment is the fixed run environment
+([agent runs](go-approvals.md#agent-runs-and-checkouts)).
+
+Processes the loop starts, including the gate's `beacon act` calls and `beacon mcp`, are attributed to the loop's
+job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, and
+`start_session` gives them the released playbook without your personal digest.
+
+## Instructions
+
+The loop's instructions come in layers:
+
+| Layer | Source |
+| --- | --- |
+| What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated | The fixed `beacon` instruction entry Beacon writes into the session |
+| How to do the work | The checkout's `AGENTS.md`, skills and the configured agent |
+| The released playbook | `start_session` on the `signal` MCP server, which the `beacon` entry tells the loop to call first |
+
+Writing your standing instructions and the released playbook into the session as instruction entries, so the
+loop does not need to fetch them, is phase 19 scope 4 and not built yet.
+
+## Not built yet
+
+Phase 19 continues with messages to the loop confirmed by your passkey (DEC-113), wake-ups from Beacon's own
+journal (DEC-115), the journal mark that keeps the loop's proposals out of ordinary batches (DEC-114), and your
+instructions injected into the session.

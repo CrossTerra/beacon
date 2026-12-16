@@ -373,7 +373,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 			}
 		case "started":
 			// A permit's handler writes nothing outside Beacon; after a restart it simply did not finish.
-			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() || s.Type == CommandPermit {
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() || s.Type.PresenceApproved() {
 				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
 				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
 					return err
@@ -707,7 +707,7 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 	if j.isStopping() {
 		return Proposal{}, ErrStopping
 	}
-	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
+	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil || p.Type == WorkLoop && !validWorkLoopProposal(p) {
 		return Proposal{}, ErrTransition
 	}
 	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
@@ -721,7 +721,7 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 		p.LoopRecords = slices.Contains(j.signalRecordActions, ReviewLoop)
 	}
 	p.LoopRun = j.proposingLoop(p.Peer)
-	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type == CommandPermit || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
+	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type == CommandPermit || p.Type == WorkLoop || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
 	}
@@ -960,7 +960,8 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if p.Loop != "" {
 			return nil, ErrTransition // a loop child is approved only through its loop (DEC-100)
 		}
-		if window && !p.WindowEligible() || (p.Type == Rules || p.Type == CommandPermit || p.WhenReady()) && len(credentialID) == 0 ||
+		if window && !p.WindowEligible() || (p.Type == Rules || p.Type.PresenceApproved() || p.WhenReady()) && len(credentialID) == 0 ||
+			p.Type == WorkLoop && (len(items) != 1 || len(batchChallenge) != 0) ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) ||
 			p.Type == HubSpotDraft && (!s.hubSpotReserved || len(credentialID) == 0 || len(items) != 1 || len(batchChallenge) != 0) {
 			return nil, ErrTransition
@@ -1456,12 +1457,13 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {
 			return false
 		}
-		if e.Proposal.Type == CommandPermit && (!e.Proposal.SignalLocalOnly || e.Proposal.loopLinked()) {
+		if e.Proposal.Type == CommandPermit && (!e.Proposal.SignalLocalOnly || e.Proposal.loopLinked()) ||
+			e.Proposal.Type == WorkLoop && (!e.Proposal.SignalLocalOnly || !validWorkLoopProposal(*e.Proposal)) {
 			return false
 		}
 		if e.Proposal.loopLinked() && e.Proposal.SignalLocalOnly == e.Proposal.LoopRecords ||
 			!e.Proposal.loopLinked() && e.Proposal.LoopRecords ||
-			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && e.Proposal.Type != CommandPermit && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && !e.Proposal.Type.PresenceApproved() && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
@@ -1675,6 +1677,7 @@ func foldTransition(s *proposalState, e frame) bool {
 		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) ||
 			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) ||
+			s.Type == WorkLoop && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 || e.ClickWindow != 0) ||
 			e.ClickWindow != 0 && (s.Type != CommandPermit || len(e.BatchChallenge) != 0) {
 			return false
 		}

@@ -125,6 +125,16 @@ read through the pinned descriptors, at most 64 KiB of output. A command gets on
 Beacon stops the job's tree. Only a leader exit with the job's tree confirmed gone counts as a result; anything else
 stops the loop's step with `worktree_failed`. The reaper's startup sweep covers these jobs like any other.
 
+## The work loop
+
+The [work loop](work-loop.md) runs `opencode serve --hostname 127.0.0.1 --port N` as one supervised job, through
+the same `PrepareRun` and release, with a fresh job ID that is not a journal run and no exec receipt. It is not a
+fixed job: nothing restarts it, and the service's shutdown stops it like any run. Its environment is the fixed run
+environment plus `OPENCODE_CONFIG`, `BEACON_BIN`, `BEACON_STATE_DIR` and the per-start `OPENCODE_SERVER_PASSWORD`;
+the bootstrap pins and rechecks the checkout and branch before exec. Its standard output and error go to private
+files under `work-loop/<job>/`. Every process it starts, including the gate's `beacon act` calls and `beacon mcp`,
+is attributed to the job.
+
 ## Limits and tests
 
 Supervision is not isolation. Without systemd's cgroup, a descendant can escape if it leaves its group and

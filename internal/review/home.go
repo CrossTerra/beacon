@@ -102,7 +102,9 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request, sess session, at tim
 		OlderPage             bool
 		NextBefore            string
 		ApproveAll            *windowBar
-	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess)}
+		WorkLoop              bool
+	}{CSRF: sess.csrf, Live: s.actions.Approve != nil, Settings: s.hasSettings(), OlderPage: before.seq != 0, Personal: s.personalCards(sess),
+		WorkLoop: s.actions.WorkLoop != nil}
 	if s.questions != nil {
 		questions, available := s.questions()
 		var missing, answerMissing string

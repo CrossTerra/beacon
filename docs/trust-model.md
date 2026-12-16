@@ -157,6 +157,12 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   same-user socket peer can mint, cannot click. A rule saved with "Allow commands like this" lasts beyond any
   window, so it needs a passkey assertion that binds the rule's statement
   ([`PermitRuleChallenge`](../internal/passkey/challenge.go)); the service saves only that rule.
+- **The work loop.** Only Beacon proposes [`agent.work_loop`](work-loop.md), from its page; one presence assertion
+  approves it, never a batch, window or standing dispatch ([journal](../internal/approval/work_loop.go)). The loop
+  runs as the person, like an approved run, in an environment Beacon builds: the gate and one `beacon mcp` server.
+  Its OpenCode server listens on loopback with a per-start password held only in Beacon's memory; any same-user
+  process can try the port but gets 401 without it. Processes it starts are attributed to its job, so their
+  proposals have a supervised run's restrictions. Stopping it needs only a session.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,

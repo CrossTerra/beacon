@@ -1,0 +1,444 @@
+package actionexec
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/opencodeserver"
+	"github.com/CrossTerra/beacon/internal/supervisor"
+)
+
+// WorkLoopInstructions is the fixed instruction entry Beacon writes into the work loop's session
+// (DEC-112). The playbook's agent definition and AGENTS.md say how to do the work; this says what
+// Beacon enforces.
+const WorkLoopInstructions = `You are the work loop. Beacon started this session and shows it to the person, who can send you messages.
+Find work and keep working. First call start_session on the signal MCP server.
+Propose every new piece of work through Beacon with beacon_act_propose and approval_required set to true: agent.run for coding work in a worktree, agent.review_loop to take a pull request to green, github.merge when it is ready. Never start, merge or send anything yourself.
+Your shell is gated: commands on the catch list wait for the person's answer in Beacon. Do not try another way to run a refused command.
+Follow your proposals with beacon_action_status, and record what happened in Signal.
+When there is nothing to do, say so in one line and stop. Beacon wakes you when something you proposed changes, when the person writes, or after a while.`
+
+// WorkLoopOpening is the first message Beacon sends the work loop.
+const WorkLoopOpening = "Start your work loop."
+
+const (
+	workLoopDir        = "work-loop"
+	workLoopEntries    = 500
+	workLoopFileMax    = 10 << 20
+	workLoopReadyWait  = 60 * time.Second
+	workLoopReadyEvery = 500 * time.Millisecond
+)
+
+// WorkLoopStatus is the page's snapshot of the loop. Entries are the latest transcript lines, oldest
+// first; their text is agent output and must be shown as untrusted text.
+type WorkLoopStatus struct {
+	Configured        bool
+	Settings          WorkLoopSettings
+	State             string // "", starting, working, idle, failed, interrupted, stopped
+	Proposal, Session string
+	Started           time.Time
+	Cost              float64
+	Problem           string
+	Entries           []opencodeserver.Entry
+}
+
+type workLoop struct {
+	proposal, job, session string
+	run                    *supervisor.Run
+	client                 *opencodeserver.Client
+	output                 *supervisor.OutputFiles
+	transcript             *os.File
+	written                int64
+	release                func()
+	state, problem         string
+	started                time.Time
+	cost                   float64
+	entries                []opencodeserver.Entry
+	cancel                 context.CancelFunc
+}
+
+// WorkLoopHandler starts and stops the person's work loop (DEC-112). It shares the run handler's
+// settings, environment, checkout claims and supervisor.
+type WorkLoopHandler struct {
+	runs   *RunHandler
+	state  string
+	beacon string
+	now    func() time.Time
+	mu     sync.Mutex
+	loop   *workLoop
+}
+
+// NewWorkLoopHandler returns nil when the owner has not configured a work loop.
+func NewWorkLoopHandler(runs *RunHandler, state, beacon string, now func() time.Time) *WorkLoopHandler {
+	if runs == nil || runs.settings.WorkLoop == nil || beacon == "" {
+		return nil
+	}
+	return &WorkLoopHandler{runs: runs, state: state, beacon: beacon, now: now}
+}
+
+// Propose records Beacon's proposal to start the work loop with the current settings.
+func (h *WorkLoopHandler) Propose(j *approval.Journal) (approval.Proposal, error) {
+	if h.running() {
+		return approval.Proposal{}, refusal("work_loop_running")
+	}
+	return j.AddWorkLoop(h.runs.settings.WorkLoop.Params(), h.now())
+}
+
+func (h *WorkLoopHandler) running() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.loop != nil && h.loop.state != "stopped"
+}
+
+func (h *WorkLoopHandler) settingsMatch(params approval.Object) bool {
+	w := h.runs.settings.WorkLoop
+	return w != nil && maps.Equal(w.Params(), params)
+}
+
+func (h *WorkLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+	if p.Type != approval.WorkLoop || approval.WorkLoop.CheckParams(p.Params) != nil {
+		return approval.Resolved{}, approval.Invalid("/params")
+	}
+	if !h.runs.ready() || ctx.Err() != nil {
+		return approval.Resolved{}, refusal("supervisor_not_ready")
+	}
+	if !h.settingsMatch(p.Params) {
+		return approval.Resolved{}, refusal("work_loop_settings_changed")
+	}
+	if h.running() {
+		return approval.Resolved{}, refusal("work_loop_running")
+	}
+	if err := h.runs.checkOpenCode(); err != nil {
+		return approval.Resolved{}, err
+	}
+	target, err := h.runs.target(approval.Object{"checkout": p.Params["checkout"]})
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return approval.Resolved{}, err
+	}
+	defer pin.Close()
+	branch, err := pin.Branch()
+	if err != nil || !pin.MatchesPath() {
+		return approval.Resolved{}, worktreeRefusal(err, "checkout_changed")
+	}
+	id := checkoutID(pin)
+	h.runs.mu.Lock()
+	busy := h.runs.claims[id] != nil
+	h.runs.mu.Unlock()
+	if busy {
+		return approval.Resolved{}, refusal("checkout_busy")
+	}
+	facts := approval.Object{
+		"Runs as": "opencode serve on 127.0.0.1: one long-lived session with your logins. This is not a sandbox.",
+		"Gate":    "Commands on the catch list wait for your answer in Beacon.",
+		"Model":   str(p.Params, "model"),
+	}
+	if agent := str(p.Params, "agent"); agent != "" {
+		facts["Agent"] = agent
+	}
+	return approval.Resolved{Binding: approval.Binding{Account: h.runs.account, Destination: approval.Object{
+		"checkout_id": id, "branch": branch,
+	}}, AccountLabel: h.runs.name, DestinationLabel: "Work loop in " + target.checkout.Name + " · " + branch + " · " + pin.Path, Facts: facts}, nil
+}
+
+// Unlock takes no key: the loop's start is approved with a presence assertion (DEC-112).
+func (h *WorkLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
+	if len(key) != 0 || f == nil || f.Origin != "" || f.Account != h.runs.account || approval.WorkLoop.CheckParams(f.Params) != nil {
+		return keychain.Secret{}, approval.ErrStale
+	}
+	return keychain.Secret{}, nil
+}
+
+func (h *WorkLoopHandler) Run(ctx context.Context, j *approval.Journal, v approval.View, token keychain.Secret) error {
+	if v.Type != approval.WorkLoop || v.Frozen == nil || !token.Empty() || v.WindowSequence != 0 {
+		return approval.ErrTransition
+	}
+	if ctx.Err() != nil || !j.MayDispatch(v.ID) || !h.runs.ready() {
+		return stopBeforeDispatch(j, v.ID, h.now())
+	}
+	fail := func(code string) error {
+		return j.FailUnclaimed(v.ID, approval.Result{ConfirmedBy: "pre_dispatch", Error: code}, h.now())
+	}
+	f := v.Frozen
+	if !h.settingsMatch(f.Params) {
+		return fail("work_loop_settings_changed")
+	}
+	if h.running() {
+		return fail("work_loop_running")
+	}
+	if err := h.runs.checkOpenCode(); err != nil {
+		return fail(workLoopRefusal(err, "opencode_unsafe"))
+	}
+	target, err := h.runs.target(approval.Object{"checkout": f.Params["checkout"]})
+	if err != nil {
+		return fail(workLoopRefusal(err, "checkout_missing"))
+	}
+	pin, err := target.pin()
+	if err != nil {
+		return fail(workLoopRefusal(err, "checkout_missing"))
+	}
+	defer pin.Close()
+	branch, err := pin.Branch()
+	if err != nil || branch != str(f.Destination, "branch") || checkoutID(pin) != str(f.Destination, "checkout_id") || !pin.MatchesPath() {
+		return fail("checkout_changed")
+	}
+	release, err := h.runs.claimDirectory(pin, v.ID)
+	if err != nil {
+		return fail(workLoopRefusal(err, "checkout_busy"))
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			release()
+		}
+	}()
+	if ctx.Err() != nil || !j.ClaimDispatch(v.ID) {
+		return stopBeforeDispatch(j, v.ID, h.now())
+	}
+	result := func(code string) error {
+		return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Error: code}, h.now())
+	}
+	loop, cmd, err := h.prepare(v, pin, branch)
+	if err != nil {
+		return result("launch_failed")
+	}
+	r, err := h.runs.sup.PrepareRun(loop.job, cmd)
+	if err != nil {
+		loop.close()
+		return result("launch_failed")
+	}
+	if err := r.Release(); err != nil {
+		loop.close()
+		if errors.Is(err, supervisor.ErrCheckoutChanged) {
+			return result("checkout_changed")
+		}
+		return result("launch_failed")
+	}
+	launched = true
+	loop.run, loop.release = r, release
+	h.mu.Lock()
+	h.loop = loop
+	h.mu.Unlock()
+	go h.attach(loop, str(f.Params, "agent"), str(f.Params, "model"), pin.Path)
+	return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Text: "Work loop started."}, h.now())
+}
+
+func workLoopRefusal(err error, fallback string) string {
+	var r approval.Refusal
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return fallback
+}
+
+func (h *WorkLoopHandler) prepare(v approval.View, pin *supervisor.Directory, branch string) (*workLoop, supervisor.Command, error) {
+	job, err := approval.NewJobID(h.now())
+	if err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	extra, err := WriteOpenCodeConfig(h.state, h.beacon)
+	if err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	port, err := freeLoopbackPort()
+	if err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	password := base64.RawURLEncoding.EncodeToString(secret)
+	client, err := opencodeserver.New(port, password)
+	if err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	base := filepath.Join(h.state, workLoopDir)
+	dir := filepath.Join(base, job)
+	if err := approval.PrivateDir(base); err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, supervisor.Command{}, err
+	}
+	const flags = os.O_RDWR | os.O_CREATE | os.O_EXCL
+	loop := &workLoop{proposal: v.ID, job: job, client: client, state: "starting", started: h.now()}
+	var files []*os.File
+	for _, name := range []string{"output", "errors", "transcript.jsonl"} {
+		f, err := approval.OpenPrivate(filepath.Join(dir, name), flags)
+		if err != nil {
+			for _, f := range files {
+				f.Close()
+			}
+			return nil, supervisor.Command{}, err
+		}
+		files = append(files, f)
+	}
+	loop.output = &supervisor.OutputFiles{Stdout: files[0], Stderr: files[1]}
+	loop.transcript = files[2]
+	env := append(append(append([]string{}, h.runs.env...), extra...), "OPENCODE_SERVER_PASSWORD="+password)
+	return loop, supervisor.Command{Path: h.runs.settings.Opencode, Args: []string{"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)},
+		CheckExecutable: true, TrustedPath: h.runs.localBin, ExtraPath: h.runs.settings.Path, Env: env, Dir: pin, Branch: branch,
+		Output: loop.output}, nil
+}
+
+func freeLoopbackPort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+func (l *workLoop) close() {
+	if l.output != nil {
+		l.output.Close()
+	}
+	if l.transcript != nil {
+		l.transcript.Close()
+	}
+}
+
+// attach waits for the server, creates the session, writes Beacon's instructions, sends the opening
+// message and records the event stream until the job ends.
+func (h *WorkLoopHandler) attach(loop *workLoop, agent, model, dir string) {
+	ctx, cancel := context.WithCancel(h.runs.parent)
+	h.mu.Lock()
+	loop.cancel = cancel
+	h.mu.Unlock()
+	defer cancel()
+	go func() {
+		<-loop.run.Done()
+		cancel()
+	}()
+	problem := h.start(ctx, loop, agent, model, dir)
+	<-loop.run.Done()
+	h.mu.Lock()
+	loop.state = "stopped"
+	if problem != "" {
+		loop.problem = problem
+	}
+	h.mu.Unlock()
+	loop.close()
+	loop.release()
+}
+
+func (h *WorkLoopHandler) start(ctx context.Context, loop *workLoop, agent, model, dir string) string {
+	deadline := time.Now().Add(workLoopReadyWait)
+	for loop.client.Ready(ctx) != nil {
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			_ = loop.run.Stop()
+			return "server_unavailable"
+		}
+		time.Sleep(workLoopReadyEvery)
+	}
+	provider, name, variant := splitModel(model)
+	session, err := loop.client.CreateSession(ctx, opencodeserver.SessionOptions{Title: "Work loop", Agent: agent, Directory: dir,
+		Model: opencodeserver.Model{ID: name, ProviderID: provider, Variant: variant}})
+	if err != nil {
+		_ = loop.run.Stop()
+		return "session_unavailable"
+	}
+	h.mu.Lock()
+	loop.session, loop.state = session, "idle"
+	h.mu.Unlock()
+	if err := loop.client.PutInstruction(ctx, session, "beacon", WorkLoopInstructions); err != nil {
+		_ = loop.run.Stop()
+		return "instructions_unavailable"
+	}
+	// One subscription, reconnected until the job ends, started before the first message so its events
+	// are not missed.
+	go func() {
+		for ctx.Err() == nil {
+			_ = loop.client.Events(ctx, session, func(e opencodeserver.Entry) { h.record(loop, e) })
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+	if _, err := loop.client.Prompt(ctx, session, WorkLoopOpening, opencodeserver.Queue); err != nil {
+		_ = loop.run.Stop()
+		return "prompt_unavailable"
+	}
+	return ""
+}
+
+// splitModel turns provider/model#variant into OpenCode's parts.
+func splitModel(model string) (provider, name, variant string) {
+	provider, rest, _ := cut(model, "/")
+	name, variant, _ = cut(rest, "#")
+	return provider, name, variant
+}
+
+func cut(s, sep string) (string, string, bool) {
+	for i := 0; i+len(sep) <= len(s); i++ {
+		if s[i:i+len(sep)] == sep {
+			return s[:i], s[i+len(sep):], true
+		}
+	}
+	return s, "", false
+}
+
+func (h *WorkLoopHandler) record(loop *workLoop, e opencodeserver.Entry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch e.Kind {
+	case opencodeserver.State:
+		loop.state = e.Status
+	case opencodeserver.Usage:
+		loop.cost = e.Cost
+		return
+	}
+	loop.entries = append(loop.entries, e)
+	if len(loop.entries) > workLoopEntries {
+		loop.entries = loop.entries[len(loop.entries)-workLoopEntries:]
+	}
+	if b, err := json.Marshal(e); err == nil && loop.written+int64(len(b))+1 <= workLoopFileMax {
+		if n, err := loop.transcript.Write(append(b, '\n')); err == nil {
+			loop.written += int64(n)
+		}
+	}
+}
+
+// Status returns the loop's current snapshot.
+func (h *WorkLoopHandler) Status() WorkLoopStatus {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := WorkLoopStatus{Configured: true, Settings: *h.runs.settings.WorkLoop}
+	if l := h.loop; l != nil {
+		s.State, s.Proposal, s.Session, s.Started, s.Cost, s.Problem = l.state, l.proposal, l.session, l.started, l.cost, l.problem
+		s.Entries = append([]opencodeserver.Entry(nil), l.entries...)
+	}
+	return s
+}
+
+// Stop interrupts the session and stops the loop's job. Stopping only removes authority.
+func (h *WorkLoopHandler) Stop() error {
+	h.mu.Lock()
+	l := h.loop
+	h.mu.Unlock()
+	if l == nil || l.run == nil {
+		return refusal("work_loop_not_running")
+	}
+	if l.session != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = l.client.Interrupt(ctx, l.session)
+		cancel()
+	}
+	return l.run.Stop()
+}

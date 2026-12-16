@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -39,6 +40,37 @@ type RunSettings struct {
 	GitProblem  error  `json:"-"`
 	// ActiveLoops is the owner's limit on review loops that are running or need reapproval.
 	ActiveLoops int `json:"active_loops,omitempty"`
+	// WorkLoop configures the person's work loop (DEC-112). Without it the loop cannot start.
+	WorkLoop *WorkLoopSettings `json:"work_loop,omitempty"`
+}
+
+// WorkLoopSettings name the checkout the work loop runs in, its model and, optionally, the OpenCode
+// agent it uses and how often Beacon wakes it when idle.
+type WorkLoopSettings struct {
+	Checkout    string `json:"checkout"`
+	Model       string `json:"model"`
+	Agent       string `json:"agent,omitempty"`
+	WakeMinutes *int   `json:"wake_minutes,omitempty"`
+}
+
+// DefaultWakeMinutes is how often Beacon wakes an idle work loop unless the owner sets it.
+const DefaultWakeMinutes = 30
+
+// Wake returns the idle wake interval; zero turns interval wake-ups off.
+func (w WorkLoopSettings) Wake() time.Duration {
+	if w.WakeMinutes == nil {
+		return DefaultWakeMinutes * time.Minute
+	}
+	return time.Duration(*w.WakeMinutes) * time.Minute
+}
+
+// Params are the work loop proposal's parameters for these settings.
+func (w WorkLoopSettings) Params() approval.Object {
+	o := approval.Object{"checkout": w.Checkout, "model": w.Model}
+	if w.Agent != "" {
+		o["agent"] = w.Agent
+	}
+	return o
 }
 
 var errRunSettings = errors.New("invalid agent-runs.json")
@@ -188,6 +220,18 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 		// Keep a missing checkout in settings, but never resolve an approval for it until present.
 		if path, err := filepath.EvalSymlinks(c.Path); err == nil && absolutePath(path) {
 			s.Checkouts[i].Path = path
+		}
+	}
+	if w := s.WorkLoop; w != nil {
+		switch {
+		case !names[w.Checkout]:
+			return nil, runSettingsError("work_loop.checkout", "name one of the configured checkouts")
+		case !models[w.Model]:
+			return nil, runSettingsError("work_loop.model", "name one of the configured models")
+		case approval.WorkLoop.CheckParams(w.Params()) != nil:
+			return nil, runSettingsError("work_loop.agent", "use a lowercase OpenCode agent name, or omit it")
+		case w.WakeMinutes != nil && (*w.WakeMinutes < 0 || *w.WakeMinutes > 1440):
+			return nil, runSettingsError("work_loop.wake_minutes", "use an integer from 0 (off) to 1440")
 		}
 	}
 	for i, dir := range s.Path {

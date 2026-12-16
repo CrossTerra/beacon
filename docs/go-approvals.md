@@ -668,7 +668,10 @@ A field refusal does not by itself show that Signal lacks support, so check the 
 On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
-OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
+OpenCode uses its own configuration and sign-in under your home directory. Beacon also gives every run its own
+OpenCode configuration in `OPENCODE_CONFIG`, merged over yours: the [OpenCode gate](opencode-gate.md) and one
+`beacon mcp` server ([the loop's environment](work-loop.md#the-loops-environment)). A run whose configuration cannot
+be written fails to launch. The fixed environment includes
 the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`.
 It does not pass through the service's `PATH` or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
 existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.

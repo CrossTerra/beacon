@@ -74,15 +74,18 @@ executed means the person allowed the gate to run that one command in the sessio
 
 ## Install
 
-Add the plugin's directory to OpenCode's configuration (`~/.config/opencode/opencode.json` for every session,
-or the configuration a driver passes in `OPENCODE_CONFIG`):
+Beacon writes the gate it was built with, and an OpenCode configuration that loads it, before every `agent.run`
+and the [work loop](work-loop.md#the-loops-environment): those sessions need no setup. For other sessions, such as
+your own interactive OpenCode, add the plugin's directory to OpenCode's configuration
+(`~/.config/opencode/opencode.json`, or a file named in `OPENCODE_CONFIG`):
 
 ```json
 { "plugins": ["/absolute/path/to/beacon/integrations/opencode-gate"] }
 ```
 
 The plugin calls `~/.local/bin/beacon`, or `beacon` on `PATH` if that is missing. `BEACON_BIN` in OpenCode's own
-environment overrides both; a shell command the agent runs cannot change it.
+environment overrides both, and `BEACON_STATE_DIR` names a state directory other than the default; Beacon sets
+both for the sessions it starts. A shell command the agent runs cannot change them.
 
 ## Command rules
 

@@ -174,6 +174,8 @@ func actionName(a approval.Action) string {
 		return "Change what Beacon sends"
 	case approval.CommandPermit:
 		return "Allow a command"
+	case approval.WorkLoop:
+		return "Start the work loop"
 	default:
 		return "Proposal"
 	}

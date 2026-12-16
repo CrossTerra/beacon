@@ -23,6 +23,7 @@ const REASON = "The OpenCode gate is holding this command until you answer."
 const NOT_RUN = "Do not try to run it another way; say in your report what you needed it for."
 
 function stateDir() {
+  if (process.env.BEACON_STATE_DIR?.startsWith("/")) return process.env.BEACON_STATE_DIR
   if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "beacon")
   const base = process.env.XDG_STATE_HOME?.startsWith("/") ? process.env.XDG_STATE_HOME : join(homedir(), ".local", "state")
   return join(base, "beacon")
@@ -36,11 +37,13 @@ function beaconPath() {
 
 export const protectedPaths = () => [here, stateDir(), "act.sock", "command-rules.json", "command-matches.jsonl"]
 
-// run calls the Beacon CLI and returns its exit code and parsed JSON output (null if unreadable).
-export function cli(bin = beaconPath()) {
+// cli calls the Beacon CLI and returns its exit code and parsed JSON output (null if unreadable). When
+// Beacon started this OpenCode, BEACON_STATE_DIR names its state directory.
+export function cli(bin = beaconPath(), state = process.env.BEACON_STATE_DIR) {
   return (args, input) =>
     new Promise((resolve) => {
-      const child = execFile(bin, args, { maxBuffer: 1 << 20 }, (error, stdout) => {
+      const full = state?.startsWith("/") && args[0] === "act" ? ["act", "--state-dir", state, ...args.slice(1)] : args
+      const child = execFile(bin, full, { maxBuffer: 1 << 20 }, (error, stdout) => {
         let out = null
         try {
           out = JSON.parse(stdout)
@@ -149,7 +152,8 @@ export default {
     const gate = createGate({ pending, cwd: () => ctx?.directory || process.env.PWD || process.cwd() })
     process.once("exit", () => {
       // Withdraw what this OpenCode process was waiting on; nothing will run it now.
-      for (const id of pending) spawnSync(beaconPath(), ["act", "withdraw", id], { timeout: 5000, stdio: "ignore" })
+      const state = process.env.BEACON_STATE_DIR?.startsWith("/") ? ["--state-dir", process.env.BEACON_STATE_DIR] : []
+      for (const id of pending) spawnSync(beaconPath(), ["act", ...state, "withdraw", id], { timeout: 5000, stdio: "ignore" })
     })
     await ctx.permission.hook("evaluate", gate.evaluate)
   },

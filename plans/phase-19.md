@@ -1,6 +1,9 @@
 # Phase 19 — The work loop
 
-Status: proposed. No code yet. DEC-112 to DEC-115. Depends on phase 18 (the OpenCode gate), agent runs and
+Status: slice 1 built (settings, the Beacon-built environment for the loop and every run, starting with a passkey,
+the session and its fixed instructions, the transcript, the Work loop page, stop). Slices 2 (messages, DEC-113)
+and 3 (wake-ups, DEC-115; the batch mark, DEC-114; injected person and playbook instructions) planned.
+DEC-112 to DEC-115. Depends on phase 18 (the OpenCode gate), agent runs and
 supervision (DEC-59, DEC-77), the session playbook (DEC-75) and question-answer presence assertions (DEC-69).
 
 ## Goal
@@ -35,15 +38,14 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
 ## Scope
 
 1. **Settings.** The owner adds a `work_loop` block to private `agent-runs.json`: the checkout the loop runs
-   in (a configured checkout name), the OpenCode agent name, the model (from the configured model list), and the
-   playbook directory whose `AGENTS.md`, skills and agent definitions the loop loads. Read at startup, vetted like
-   run settings. Without it the Work loop page explains how to set it up.
+   in (a configured checkout name, normally the playbook repository, whose `AGENTS.md`, skills and agent
+   definitions OpenCode loads), the optional OpenCode agent name, the model (from the configured model list) and
+   the wake interval. Read at startup, vetted like run settings. Without it the Work loop page is not offered.
 
 2. **Beacon builds the loop's environment.** At each start Beacon writes a private OpenCode configuration
    (`work-loop/opencode.json`, `0600`) and passes it in `OPENCODE_CONFIG`:
-   - `plugins`: the installed gate (the installer copies `integrations/opencode-gate/` beside the binary);
-   - `mcp`: one server, `beacon mcp`, using the installed binary;
-   - `instructions`: the playbook's `AGENTS.md`;
+   - `plugins`: the gate, embedded in the Beacon binary and written to `opencode/gate/` in the state directory;
+   - `mcp`: one server, `beacon mcp`, using the service's own executable;
    - the agent and model from settings.
 
    The process gets the explicit run environment (`PATH` additions per DEC-59, `HOME`, `PWD` set to the
@@ -93,7 +95,7 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
 
 9. **Docs.** A new `docs/work-loop.md`; the trust model (what the loop can do, the message and start
    assertions, what reaches it); go-approvals (the action, the page, the challenge kinds); supervision (the job);
-   configuration (`work_loop`); install (the installed gate); commands.
+   configuration (`work_loop`); the gate's install section.
 
 ## Trust model
 

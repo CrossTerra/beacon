@@ -155,12 +155,21 @@ test("the gate's files and Beacon's state cannot be touched", async () => {
   assert.equal(beacon.calls.length, 0)
 })
 
+test("cli names Beacon's state directory when Beacon started OpenCode", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-"))
+  const bin = join(dir, "beacon")
+  writeFileSync(bin, `#!/bin/sh\nprintf '{"args":"%s"}' "$*"\n`)
+  chmodSync(bin, 0o755)
+  const { out } = await cli(bin, "/state/beacon")(["act", "command-check"], "{}")
+  assert.deepEqual(out, { args: "act --state-dir /state/beacon command-check" })
+})
+
 test("cli runs the Beacon binary with the command on standard input", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gate-"))
   const bin = join(dir, "beacon")
   writeFileSync(bin, `#!/bin/sh\ninput=$(cat)\nprintf '{"args":"%s","input":%s}' "$*" "$input"\nexit 3\n`)
   chmodSync(bin, 0o755)
-  const { code, out } = await cli(bin)(["act", "command-check"], '{"program":"gh"}')
+  const { code, out } = await cli(bin, "")(["act", "command-check"], '{"program":"gh"}')
   assert.equal(code, 3)
   assert.deepEqual(out, { args: "act command-check", input: { program: "gh" } })
 })

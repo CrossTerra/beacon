@@ -15,6 +15,9 @@ func TestMain(m *testing.M) {
 	if code, helper := supervisor.HelperExit(os.Args[1:]); helper {
 		os.Exit(code)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		os.Exit(fakeOpenCodeServe(os.Args[2:])) // the work loop test's stand-in for opencode serve
+	}
 	os.Exit(m.Run())
 }
 

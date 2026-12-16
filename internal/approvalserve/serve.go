@@ -148,6 +148,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	j.SetSignalRecordActions(configured.SignalRecordActions)
 	var runs *actionexec.RunHandler
+	var workLoop *actionexec.WorkLoopHandler
 	var runFailed <-chan error
 	openCodeUnavailable := func(err error) bool {
 		var reason error
@@ -182,6 +183,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
 			if err == nil {
 				runFailed = runs.Failed()
+				if beacon := beaconExecutable(); beacon != "" {
+					runs.UseBeaconConfig(opts.StateDir, beacon)
+					workLoop = actionexec.NewWorkLoopHandler(runs, opts.StateDir, beacon, opts.Now)
+				}
 			} else if !openCodeUnavailable(err) {
 				return err
 			}
@@ -326,6 +331,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if permits, err := actionexec.NewCommandPermitHandler(opts.Now); err == nil {
 		handlers[approval.CommandPermit] = permits
 	}
+	if workLoop != nil {
+		// Only Beacon proposes the work loop, from its page; the socket never takes the type.
+		handlers[approval.WorkLoop] = workLoop
+	}
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
@@ -370,6 +379,14 @@ func Run(ctx context.Context, opts Options) (err error) {
 		windowProposed = func(string) { wakeWindow() }
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
+			if workLoop != nil {
+				controls.WorkLoop = func() review.WorkLoopView { return workLoopView(workLoop.Status()) }
+				controls.StartWorkLoop = func() (string, error) {
+					p, err := workLoop.Propose(j)
+					return p.ID, err
+				}
+				controls.StopWorkLoop = workLoop.Stop
+			}
 			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {
 				controls.Checkouts = append(controls.Checkouts, review.Checkout{Name: c.Name, Path: c.Path})

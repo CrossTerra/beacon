@@ -32,6 +32,9 @@ type RunHandler struct {
 	name     string
 	env      []string
 	localBin string // present only if its whole directory chain was vetted
+	// state and beacon, once set, give every run Beacon's OpenCode configuration: the gate and one
+	// beacon mcp server (DEC-112).
+	state, beacon string
 
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
@@ -545,9 +548,22 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	return j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, h.now())
 }
 
+// UseBeaconConfig gives every later run the OpenCode configuration Beacon writes in state, with the gate
+// calling this Beacon executable (DEC-112). Call before serving.
+func (h *RunHandler) UseBeaconConfig(state, beacon string) { h.state, h.beacon = state, beacon }
+
 func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *supervisor.Directory) (supervisor.Command, error) {
 	if err := approval.PrivateDir(h.dir); err != nil {
 		return supervisor.Command{}, err
+	}
+	env := h.env
+	if h.beacon != "" {
+		// A run whose gate cannot be written does not start: the gate fails closed (DEC-111).
+		extra, err := WriteOpenCodeConfig(h.state, h.beacon)
+		if err != nil {
+			return supervisor.Command{}, err
+		}
+		env = append(slices.Clone(h.env), extra...)
 	}
 	dir := filepath.Join(h.dir, id)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -569,7 +585,7 @@ func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *sup
 	}
 	return supervisor.Command{Path: h.settings.Opencode, Args: args, CheckExecutable: true, TrustedPath: h.localBin,
 		ExtraPath: h.settings.Path,
-		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
+		Env:       env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }
 
 // RecoverRunFiles deletes temporary input left by a crash. Call under instance.lock, after the

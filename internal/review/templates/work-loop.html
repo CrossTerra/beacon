@@ -1,0 +1,36 @@
+{{define "work-loop"}}
+{{template "head" "Work loop"}}
+<nav class="page-nav"><a href="/">Incoming</a></nav>
+<h1>Work loop</h1>
+{{if .Refresh}}{{template "refresh" "run"}}{{end}}
+<section class="panel">
+  <p>One long-lived agent session that finds work and proposes it here. Every new piece of work, and every command on the gate's catch list, waits for you.</p>
+  <dl>
+    <dt>Checkout</dt><dd><bdi>{{visible .Checkout}}</bdi></dd>
+    <dt>Model</dt><dd><code>{{.Model}}</code></dd>
+    {{if .Agent}}<dt>Agent</dt><dd><code>{{.Agent}}</code></dd>{{end}}
+    <dt>Wake-ups</dt><dd>{{.WakeText}}</dd>
+    <dt>State</dt><dd>{{if .State}}<strong>{{.State}}</strong>{{else}}Not started{{end}}{{if .Problem}} · <code>{{.Problem}}</code>{{end}}</dd>
+    {{if .Proposal}}<dt>Started by</dt><dd><a href="/p/{{.Proposal}}">{{.Proposal}}</a>{{with feedTime .Started}} at <time datetime="{{.}}">{{.}}</time>{{end}}</dd>
+    <dt>Cost so far</dt><dd>{{.CostText}}</dd>{{end}}
+  </dl>
+  {{if .Running}}
+  <form method="post" action="/work-loop/stop"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Stop the work loop</button></form>
+  {{else}}
+  <form method="post" action="/work-loop/start"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="button-primary" type="submit">Start the work loop…</button></form>
+  <p>Starting it opens a review; your passkey starts it.</p>
+  {{end}}
+</section>
+{{if .Rows}}
+<section class="panel" id="transcript">
+  <h2>Transcript (untrusted agent output, newest first)</h2>
+  <ol role="list">
+  {{range .Rows}}
+  <li><time>{{.When}}</time> · {{if eq .Kind "text"}}<strong>Said</strong>{{else if eq .Kind "tool"}}<strong>Called</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "tool_end"}}<strong>{{if eq .Status "failed"}}Failed{{else}}Finished{{end}}</strong> <code><bdi>{{.Tool}}</bdi></code>{{else if eq .Kind "state"}}<strong>{{.Status}}</strong>{{else}}<strong>{{.Kind}}</strong>{{end}}
+  {{if .Text}}<pre><bdi>{{.Text}}</bdi></pre>{{end}}</li>
+  {{end}}
+  </ol>
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
