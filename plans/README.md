@@ -138,6 +138,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-117 | While a work grant is live, its gated commands (pushing its branch, opening its pull request) are allowed by temporary command rules bound to the grant's runs, with positional arguments pinned; and its Beacon steps (coder run continuations, a review loop on its pull request, a when-ready merge at a head that loop approved) name it in `params.grant` and are approved by it only if they match the statement exactly. Neither joins batches, windows or standing dispatch. Anything else asks. Amends DEC-100 for review loops under a grant. |
 | DEC-118 | A work grant stops approving children at its budget, its deadline or when the person ends it, and erases the credential. A restart erases the credential and moves a live grant to `needs_reapproval`; one fresh assertion resumes it without extending anything. |
 | DEC-119 | The work loop proposes new coding work as `agent.work`, and its follow-up steps as children of that grant. |
+| DEC-121 | No new provider action types (Winton, 16 Dec 2026). An effect goes through the [OpenCode gate](../docs/opencode-gate.md) as a command the person allows, unless it needs a guarantee a command approval cannot give: a write pinned to reviewed state or deferred until ready, recipient and destination checks, or exactly-once delivery with read-back. Existing actions stay. The planned generic `command` action is dropped. |
 
 ## Change markers
 
