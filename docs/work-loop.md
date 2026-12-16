@@ -23,6 +23,9 @@ Add a `work_loop` object to the approval service's private `agent-runs.json` ([c
 - `wake_minutes` (optional, 0 to 1440, default 30) is how long an idle loop waits before Beacon wakes it with
   nothing new; 0 turns interval wake-ups off.
 
+Tools the loop and its runs use, such as `gh`, must be on the run `PATH`: add their directory (for example
+`/opt/homebrew/bin`) to the `path` list in `agent-runs.json` ([agent runs](go-approvals.md#agent-runs-and-checkouts)).
+
 The loop runs as you, with OpenCode's own configuration and sign-in under your home directory, like an approved
 run. Beacon passes no service environment variables, so model credentials must be in OpenCode's own sign-in, not
 only in a shell variable such as `ANTHROPIC_API_KEY`. Restart the service after editing the file.
