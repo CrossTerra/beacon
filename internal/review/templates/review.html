@@ -124,6 +124,17 @@
 {{end}}
 </section>
 {{end}}
+{{if .CommandRulesOn}}
+<section class="panel" id="command-rules">
+<h2>Command rules</h2>
+<p>The OpenCode gate runs these commands without asking. Removing a rule makes those commands ask again.</p>
+{{if .CommandRulesErr}}<p class="notice notice-error">The rules file could not be read, so no command runs without asking. Check <code>command-rules.json</code> in the service's state directory.</p>{{end}}
+{{if .CommandRules}}<ul>{{range .CommandRules}}
+<li><bdi>{{visible .Summary}}</bdi> · {{if .Seed}}read-only seed{{else}}from <a href="/p/{{.From}}">{{.From}}</a>{{end}} · added {{.Added}} · used {{.Uses}} times
+<form method="post" action="/settings/command-rules/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">Remove</button></form></li>
+{{end}}</ul>{{else if not .CommandRulesErr}}<p>No rules: every command on the catch list asks.</p>{{end}}
+</section>
+{{end}}
 {{if .Checkouts}}
 <section class="panel">
 <h2>Checkouts for agent runs</h2>
@@ -309,10 +320,21 @@
   {{end}}
 </details>
 {{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
+{{if .ClickWindow}}<p>Allowed once by a click while approve-all was open.</p>{{end}}
 {{end}}
 
 {{define "proposal-controls"}}
 {{template "pending-window-controls" .}}
+{{if .ClickAllow}}
+<form class="form-row" method="post" action="/permit/allow">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <input type="hidden" name="version" value="{{.Version}}">
+  {{if .FromList}}<input type="hidden" name="from" value="needs-you">{{end}}
+  <button class="button-primary" type="submit">Allow once</button>
+</form>
+<p>Approve-all is open, so a click allows this command once. Saving a rule still needs your passkey.</p>
+{{end}}
 {{if .Review}}
 <form class="form-row" method="post" action="/freeze">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -412,6 +434,24 @@
   {{else if .Command}}
   {{template "command" .Command}}
   <p>Allowing it lets the OpenCode gate run this one command, with your logins, in the session that is holding it.</p>
+  {{with $.Like}}{{if .Active}}
+  <section class="panel" id="like-rule">
+  <h4>This approval also saves a rule</h4>
+  <p><strong><bdi>{{visible .Summary}}</bdi></strong></p>
+  <p>From now on, the gate runs commands with this program and subcommand without asking, if they use only these options, in any order. Pinned values must match; the others may be anything. You can remove the rule in Settings.</p>
+  {{if .Options}}<form method="post" action="/freeze">
+    <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">
+    <input type="hidden" name="like" value="1"><input type="hidden" name="like_form" value="1">
+    <fieldset><legend>Pin values</legend>
+    {{range .Options}}{{if .Flag}}<p><code><bdi>{{visible .Name}}</bdi></code> (a flag)</p>{{else}}<p><label><input type="checkbox" name="pin" value="{{.Name}}"{{if .Pinned}} checked{{end}}> <code><bdi>{{visible .Name}}</bdi></code> must be <code><bdi>{{visible .Value}}</bdi></code></label></p>{{end}}{{end}}
+    </fieldset>
+    <button type="submit">Update the rule</button>
+  </form>{{end}}
+  <form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">Allow once instead</button></form>
+  </section>
+  {{else if .Offer}}
+  <form method="post" action="/freeze"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="like" value="1"><button type="submit">Allow commands like this…</button></form>
+  {{end}}{{end}}
   <details><summary>Show exact parameters</summary>
     <h3>Bound destination</h3>{{template "fields" .Destination}}
     <pre><bdi>{{visible .Exact}}</bdi></pre>

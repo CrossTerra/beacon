@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 )
 
 func addPermit(t *testing.T, s *Site, written string, params approval.Object) approval.Proposal {
@@ -141,4 +143,151 @@ func TestEmbeddedCommandIsShownAsCode(t *testing.T) {
 	if title, meta := commandSummary(approval.Object{"program": "gh"}); title != "Allow a command" || meta != "" {
 		t.Fatalf("invalid params summarised as %q %q", title, meta)
 	}
+}
+
+func likeActions(s *Site, keys *[][]byte, saved *[]commandgate.Rule, removed *[]string) {
+	permitActions(s, keys)
+	a := s.actions
+	a.SaveCommandRule = func(r commandgate.Rule) error { *saved = append(*saved, r); return nil }
+	a.RemoveCommandRule = func(id string) error { *removed = append(*removed, id); return nil }
+	a.CommandRules = func() ([]commandgate.Rule, map[string]int, error) {
+		return append([]commandgate.Rule{}, *saved...), map[string]int{}, nil
+	}
+	s.SetActions(a)
+}
+
+func postForm(t *testing.T, s *Site, cookie *http.Cookie, path string, form url.Values, status int) string {
+	t.Helper()
+	form.Set("csrf", csrfToken(cookie.Value))
+	r := s.request("POST", path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", s.origin.URL())
+	r.AddCookie(cookie)
+	w := request(s, r)
+	expectStatus(t, w, status)
+	return w.Body.String()
+}
+
+func TestAllowCommandsLikeThisSavesTheReviewedRule(t *testing.T) {
+	s, cookie, key, _ := registeredPreview(t)
+	var keys [][]byte
+	var saved []commandgate.Rule
+	var removed []string
+	likeActions(s, &keys, &saved, &removed)
+	p := addPermit(t, s, "gh pr merge 12 --repo o/r --squash", nil)
+	plain := freezePage(t, s, cookie, http.StatusOK, p.ID)
+	if !strings.Contains(plain, "Allow commands like this…") {
+		t.Fatal("a single permit's review does not offer a rule")
+	}
+	// The default rule pins the scope option and frees the rest.
+	page := postForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}, "like": {"1"}}, http.StatusOK)
+	if !strings.Contains(page, "Allow commands like this") || !strings.Contains(page, "This approval also saves a rule") ||
+		!strings.Contains(page, "gh pr merge · --repo = o/r · --squash any value · options in any order, any arguments") ||
+		!strings.Contains(page, `name="pin" value="--repo" checked`) {
+		t.Fatal("the like review does not show the default rule")
+	}
+	defaults := ceremonyOptions(t, page)
+	// Freeing --repo changes the rule, and so the challenge the passkey signs.
+	freed := postForm(t, s, cookie, "/freeze", url.Values{"id": {p.ID}, "like": {"1"}, "like_form": {"1"}}, http.StatusOK)
+	if !strings.Contains(freed, "gh pr merge · --repo any value · --squash any value") {
+		t.Fatal("the updated rule is not shown")
+	}
+	opts := ceremonyOptions(t, freed)
+	if opts.Challenge == defaults.Challenge || opts.Kind != "presence" {
+		t.Fatal("the challenge does not bind the rule")
+	}
+	postAssertion(t, s, cookie, key, nil, "/approve", opts.Nonce, opts.Challenge, http.StatusOK)
+	if len(saved) != 1 || saved[0].From != p.ID || saved[0].Options["--repo"] != nil || len(saved[0].Options) != 2 || len(keys) != 1 || len(keys[0]) != 0 {
+		t.Fatalf("saved %+v keys %v", saved, keys)
+	}
+	v, _, err := s.journal.(*approval.Journal).Get(p.ID, start)
+	must(t, err)
+	if v.Status != "approved" {
+		t.Fatalf("permit is %s", v.Status)
+	}
+	// Settings lists the rule and removes it with a session.
+	settings := s.request("GET", "/settings", nil)
+	settings.AddCookie(cookie)
+	w := request(s, settings)
+	expectStatus(t, w, http.StatusOK)
+	if !strings.Contains(w.Body.String(), "Command rules") || !strings.Contains(w.Body.String(), "gh pr merge · --repo any value") {
+		t.Fatal("Settings does not list the rule")
+	}
+	postForm(t, s, cookie, "/settings/command-rules/remove", url.Values{"id": {saved[0].ID}}, http.StatusSeeOther)
+	if len(removed) != 1 || removed[0] != saved[0].ID {
+		t.Fatalf("removed %v", removed)
+	}
+}
+
+func TestAllowCommandsLikeThisRefusals(t *testing.T) {
+	s, cookie, _, _ := registeredPreview(t)
+	var keys [][]byte
+	var saved []commandgate.Rule
+	var removed []string
+	likeActions(s, &keys, &saved, &removed)
+	embedded := addPermit(t, s, "python3 -c 'gh'", approval.Object{"program": "python3", "subcommand": []any{}, "options": []any{},
+		"arguments": []any{"-c", "gh"}, "embedded": true})
+	if page := freezePage(t, s, cookie, http.StatusOK, embedded.ID); strings.Contains(page, "Allow commands like this…") {
+		t.Fatal("embedded code was offered a rule")
+	}
+	postForm(t, s, cookie, "/freeze", url.Values{"id": {embedded.ID}, "like": {"1"}}, http.StatusBadRequest)
+	a, b := addPermit(t, s, "gh pr merge 1", nil), addPermit(t, s, "gh pr merge 2", nil)
+	postForm(t, s, cookie, "/freeze", url.Values{"id": {a.ID, b.ID}, "like": {"1"}}, http.StatusBadRequest)
+	post := addPost(t, s)
+	postForm(t, s, cookie, "/freeze", url.Values{"id": {post.ID}, "like": {"1"}}, http.StatusBadRequest)
+}
+
+func TestCommandPermitClickUnderAnOpenWindow(t *testing.T) {
+	at := start
+	s, openCookie, key, prf := registeredPreviewAt(t, makeOrigin(t, approval.LocalOrigin, ""), func() time.Time { return at })
+	j := windowPreview(t, s)
+	resolve := s.actions.Resolve
+	s.actions.Resolve = func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
+		if p.Type == approval.CommandPermit {
+			return approval.Resolved{Binding: approval.Binding{Account: "darwin:user:fixture", Destination: approval.Object{"program": p.Params["program"]}}}, nil
+		}
+		return resolve(ctx, p)
+	}
+	var clicks []int64
+	s.actions.AllowPermit = func(f approval.Frozen, credential []byte, window int64) error {
+		clicks = append(clicks, window)
+		return j.ApprovePermitByClick(f, credential, window, at)
+	}
+	stale := softSignIn(t, s, key)
+	opener := softSignIn(t, s, key)
+	p := addPermit(t, s, "gh pr merge 12 --repo o/r --squash", nil)
+	if strings.Contains(getPage(t, s, opener, "/p/"+p.ID), `action="/permit/allow"`) {
+		t.Fatal("a click was offered with no window open")
+	}
+	at = at.Add(time.Minute)
+	opts := ceremonyOptions(t, windowForm(t, s, opener, "/window/prepare", nil, http.StatusOK))
+	postAssertion(t, s, opener, key, prf, "/window/approve", opts.Nonce, opts.Challenge, http.StatusOK)
+	w, err := j.Window(at)
+	must(t, err)
+	if w == nil {
+		t.Fatal("no open window")
+	}
+	// Only a passkey session asserted in this window may click; a beacon open session never can.
+	for _, cookie := range []*http.Cookie{stale, openCookie} {
+		if strings.Contains(getPage(t, s, cookie, "/p/"+p.ID), `action="/permit/allow"`) {
+			t.Fatal("an ineligible browser was offered a click")
+		}
+		assertContains(t, windowForm(t, s, cookie, "/permit/allow", url.Values{"id": {p.ID}}, http.StatusConflict), "passkey_needed")
+	}
+	if len(clicks) != 0 {
+		t.Fatal("an ineligible click reached the dispatcher")
+	}
+	page := getPage(t, s, opener, "/p/"+p.ID)
+	assertContains(t, page, `action="/permit/allow"`)
+	assertContains(t, page, "Approve-all is open, so a click allows this command once.")
+	windowForm(t, s, opener, "/permit/allow", url.Values{"id": {p.ID}, "version": {"1"}}, http.StatusSeeOther)
+	v, _, err := j.Get(p.ID, at)
+	must(t, err)
+	if len(clicks) != 1 || clicks[0] != w.Sequence || v.Status != "approved" {
+		t.Fatalf("clicks %v, status %s", clicks, v.Status)
+	}
+	assertContains(t, getPage(t, s, opener, "/p/"+p.ID), "Allowed once by a click while approve-all was open.")
+	// A Slack post can never be allowed by this route.
+	post := addPost(t, s)
+	windowForm(t, s, opener, "/permit/allow", url.Values{"id": {post.ID}}, http.StatusConflict)
 }

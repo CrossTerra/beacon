@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/webauthn"
 )
@@ -30,6 +31,8 @@ type held struct {
 	disconnectGoogle bool
 	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-111).
 	presence bool
+	// rule is the command rule the assertion also binds, saved once the approval is recorded.
+	rule     *commandgate.Rule
 	window   *approval.WindowGrant
 	expires  time.Time
 	pin      io.Closer
@@ -240,6 +243,12 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
 	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you", presence: permits != 0}
+	like := r.PostForm.Get("like") == "1"
+	if like && (len(proposals) != 1 || permits != 1 || s.actions.SaveCommandRule == nil) {
+		http.Error(w, "Only one command can be allowed like this at a time", http.StatusBadRequest)
+		return
+	}
+	var likePage *likeView
 	defer func() { item.close() }()
 	var cards []approvalCard
 	var hashes []string
@@ -307,6 +316,14 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		}
 		if p.Type == approval.CommandPermit {
 			cards[len(cards)-1].Command = commandDisplay(f.Params)
+			if len(proposals) == 1 && s.actions.SaveCommandRule != nil {
+				var refusal string
+				likePage, refusal = s.likeRule(r, sess, p, f, like, &item)
+				if refusal != "" {
+					http.Error(w, refusal, http.StatusBadRequest)
+					return
+				}
+			}
 		}
 	}
 	if freezeStopped(w, ctx) {
@@ -318,11 +335,18 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		if len(cards) == 1 {
 			page.Title = "Allow this command once"
 		}
+		if item.rule != nil {
+			page.Title = "Allow commands like this"
+		}
+		page.Like = likePage
 	}
 	if item.fromList {
 		page.ReturnTo = "/#row-" + ids[0]
 	}
 	ready = s.challenge(w, creds[0], revision, item, page, func(instance string, nonce []byte) ([]byte, error) {
+		if item.rule != nil {
+			return passkey.PermitRuleChallenge(s.origin.URL(), instance, nonce, hashes[0], item.rule.Statement())
+		}
 		return passkey.ApprovalChallenge(s.origin.URL(), instance, nonce, hashes)
 	})
 	item.pin, item.pins = nil, nil // challenge either owns them now or has closed them
@@ -726,6 +750,17 @@ func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
 	if err := s.commitApproval(item, key); err != nil {
 		refusedAfterUse(w, "Approve actions", err, reviewAgain(item))
 		return
+	}
+	if item.rule != nil {
+		// The permit is approved either way; the rule is saved only after its approval was recorded.
+		if err := s.actions.SaveCommandRule(*item.rule); err != nil {
+			renderRefusal(w, "Save the command rule", approval.Refusal{Code: "rule_not_saved",
+				Detail: "The command was allowed once, but the rule was not saved. Allow the next one like this again"})
+			return
+		}
+		if op == approveOneOrBatch && len(item.items) == 1 && rowResult(w, "Allowed, and the rule is saved.") {
+			return
+		}
 	}
 	if op == approveOneOrBatch && len(item.items) == 1 && rowResult(w, "Approval recorded. Check the request for its outcome.") {
 		return

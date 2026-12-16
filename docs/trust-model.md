@@ -141,15 +141,22 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
 - **Command rules.** A [command rule](opencode-gate.md#command-rules) only answers the
   [OpenCode gate's](opencode-gate.md) `command-check`: it lets the plugin run a command in the person's own
   OpenCode process. Beacon performs nothing and releases no credential for it. Only the service writes
-  `command-rules.json`, creating it once with read-only [seed rules](../internal/commandgate/rules.go); no socket
-  operation, MCP tool or Signal reply adds or changes a rule. A file the service cannot read or parse never
+  `command-rules.json`: once with read-only [seed rules](../internal/commandgate/rules.go), and after an approved
+  "Allow commands like this" whose assertion bound the rule. No socket operation, MCP tool or Signal reply adds or
+  changes a rule; a signed-in session can remove one. A file the service cannot read or parse never
   matches ([`Store.Check`](../internal/commandgate/rules.go)).
 - **Command permits.** A [`command.permit`](opencode-gate.md#answering-a-permit) lets the gate run one held command.
   Its [handler](../internal/actionexec/command_permit.go) writes nothing outside the journal and takes no key:
   review asks for a presence assertion with user verification, without PRF, and the
   [dispatcher](../internal/approvalserve/dispatch.go) accepts an approval without a vault key only when every item
   is a permit, and refuses a permit with one. Permits batch only with each other, in review, the dispatcher and
-  the journal, including on replay. They are never window-eligible and never sent to Signal.
+  the journal, including on replay. They are never window-eligible and never sent to Signal. While a window is
+  open, one permit can also be allowed by a click from a passkey session asserted in that window at or after it
+  opened ([`permitClickWindow`](../internal/review/command.go)); the journal checks the window again and records
+  it ([`ApprovePermitByClick`](../internal/approval/command_click.go)). A `beacon open` session, which any
+  same-user socket peer can mint, cannot click. A rule saved with "Allow commands like this" lasts beyond any
+  window, so it needs a passkey assertion that binds the rule's statement
+  ([`PermitRuleChallenge`](../internal/passkey/challenge.go)); the service saves only that rule.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,

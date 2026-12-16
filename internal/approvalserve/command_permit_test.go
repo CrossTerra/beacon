@@ -40,6 +40,13 @@ func TestDispatcherApprovesPermitsOnlyWithoutAVaultKey(t *testing.T) {
 	if err := d.submit([]approval.Frozen{postFrozen}, []byte("cred"), nil, nil, nil); !errors.Is(err, approval.ErrTransition) {
 		t.Fatalf("a Slack post was approved without a vault key: %v", err)
 	}
+	// A click needs an open window; a refused click leaves the dispatcher free.
+	if err := d.allowByClick(first, []byte("cred"), 1); !errors.Is(err, approval.ErrTransition) {
+		t.Fatalf("a click with no window: %v", err)
+	}
+	if d.inFlight.Held() {
+		t.Fatal("a refused click kept the dispatcher")
+	}
 	must(t, d.submit([]approval.Frozen{first, second}, []byte("cred"), make([]byte, 32), nil, nil))
 	must(t, d.wait())
 	for _, f := range []approval.Frozen{first, second} {

@@ -1,7 +1,8 @@
 # Phase 18 — Command permits for the OpenCode gate
 
-Status: slices 1 and 2 built (the plugin, command rules, `command-check`, and `command.permit` approved with a
-presence assertion). Slice 3 planned. DEC-111. Depends on
+Status: built. Slice 1: the plugin, command rules and `command-check`. Slice 2: `command.permit` approved with a
+presence assertion. Slice 3: the window click, "Allow commands like this" and the rules in Settings. Live use
+unverified: the plugin has not yet been added to the person's OpenCode configuration. DEC-111. Depends on
 the approval service, approve-all windows (DEC-47, DEC-51), the question-answer passkey ceremony (DEC-69) and
 `beacon act wait --until ended` (DEC-110). The durable description is [the OpenCode gate](../docs/opencode-gate.md).
 
@@ -11,7 +12,7 @@ the approval service, approve-all windows (DEC-47, DEC-51), the question-answer 
 | --- | --- | --- |
 | 1 | The plugin in this repository with its corpus as a CI gate (scope 6), command rules with seeds (scope 4, without review-made rules), `command-check` (scope 5). A caught command without a rule is refused, because Beacon does not yet take `command.permit`. | built |
 | 2 | `command.permit` intake, review display and passkey approval without PRF, individually and in batches (scope 1 to 3, without the window click). | built |
-| 3 | The window click, "Allow commands like this" saving a rule with a passkey, and **Settings** listing and removing rules (scope 3 and 4). | planned |
+| 3 | The window click, "Allow commands like this" saving a rule with a passkey, and **Settings** listing and removing rules (scope 3 and 4). | built |
 
 ## Goal
 

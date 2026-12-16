@@ -203,3 +203,73 @@ func TestStoreRotatesTheMatchRecord(t *testing.T) {
 		t.Fatalf("new record: %v", err)
 	}
 }
+
+func TestRuleForPinsScopeOptionsAndSavesOnlyReviewedRules(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	c := parsed(t, `{"program":"gh","subcommand":["pr","merge"],"options":[{"name":"--repo","value":"CrossTerra/signal"},{"name":"--json","value":"title"},{"name":"--web","value":null}],"arguments":["7"]}`)
+	pinned := map[string]bool{}
+	for _, name := range ScopeOptions {
+		pinned[name] = true
+	}
+	r, err := RuleFor(c, pinned, "apr_01M9YH2QXQE5PB9EPVXD6JQERV", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ID != "permit-01m9yh2qxqe5pb9epvxd6jqerv" || r.From != "apr_01M9YH2QXQE5PB9EPVXD6JQERV" || *r.Options["--repo"] != "CrossTerra/signal" ||
+		r.Options["--json"] != nil || r.Options["--web"] != nil || len(r.Options) != 3 {
+		t.Fatalf("rule %+v", r)
+	}
+	other := parsed(t, `{"program":"gh","subcommand":["pr","merge"],"options":[{"name":"--json","value":"state"},{"name":"--repo","value":"CrossTerra/signal"}],"arguments":["99"]}`)
+	elsewhere := parsed(t, `{"program":"gh","subcommand":["pr","merge"],"options":[{"name":"--repo","value":"CrossTerra/monorepo"}],"arguments":["1"]}`)
+	if !r.Matches(other) || r.Matches(elsewhere) {
+		t.Fatal("rule from a request matches the wrong commands")
+	}
+	st := r.Statement()
+	if st["program"] != "gh" || st["options"].(approval.Object)["--repo"] != "CrossTerra/signal" || st["options"].(approval.Object)["--json"] != nil {
+		t.Fatalf("statement %v", st)
+	}
+	twice := parsed(t, `{"program":"gh","subcommand":["pr","merge"],"options":[{"name":"--repo","value":"a/b"},{"name":"--repo","value":"c/d"}],"arguments":[]}`)
+	if r2, err := RuleFor(twice, pinned, "apr_x", at); err != nil || r2.Options["--repo"] != nil {
+		t.Fatalf("an option given twice with different values was pinned: %+v %v", r2, err)
+	}
+	if _, err := RuleFor(approval.Command{Program: "python3", Embedded: true}, nil, "apr_x", at); err == nil {
+		t.Fatal("made a rule for embedded code")
+	}
+
+	dir := t.TempDir()
+	s := NewStore(dir, func() time.Time { return at })
+	if err := s.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(r); err == nil {
+		t.Fatal("added the same rule twice")
+	}
+	seed := Seeds()[0]
+	seed.AddedAt = at
+	if err := s.Add(seed); err == nil {
+		t.Fatal("a review saved a seed rule")
+	}
+	broad := r
+	broad.ID, broad.AnyOptions = "permit-broad", true
+	if err := s.Add(broad); err == nil {
+		t.Fatal("a review saved an any-options rule")
+	}
+	if id, err := s.Check(other); err != nil || id != r.ID {
+		t.Fatalf("Check = %q, %v", id, err)
+	}
+	if id, _ := s.Check(other); id != r.ID {
+		t.Fatal("second match")
+	}
+	if uses := s.Uses(); uses[r.ID] != 2 {
+		t.Fatalf("uses %v", uses)
+	}
+	if err := s.Remove(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(r.ID); err == nil {
+		t.Fatal("removed a missing rule")
+	}
+	if id, err := s.Check(other); err != nil || id != "" {
+		t.Fatalf("after removal Check = %q, %v", id, err)
+	}
+}

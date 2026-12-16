@@ -104,6 +104,7 @@ type ceremonyPage struct {
 	ReturnTo                    string
 	Busy                        bool   // the dispatcher was held when this review was rendered
 	Again                       string // where to start this review again if the dispatcher is busy
+	Like                        *likeView
 }
 
 func rpID(host string) string {

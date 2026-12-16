@@ -1,6 +1,7 @@
 package approval
 
 import (
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -116,5 +117,64 @@ func TestCommandPermitJournal(t *testing.T) {
 		if id == second.ID && (v.Outcome == nil || v.Outcome.Error != GmailRestartBeforeDispatch) {
 			t.Fatalf("restart outcome %+v", v.Outcome)
 		}
+	}
+}
+
+func TestCommandPermitAllowedByClickUnderAnOpenWindow(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	dir := scratch(t)
+	j, err := OpenJournal(dir, at, "")
+	must(t, err)
+	t.Cleanup(func() { _ = j.Close() })
+	add := func() Frozen {
+		t.Helper()
+		p, err := j.Add(Request{Type: CommandPermit, Agent: "opencode-build", Reason: "held", Params: permitParams()}, PeerLabel{}, at)
+		must(t, err)
+		f, err := Freeze(p, permitBinding(p), "")
+		must(t, err)
+		return f
+	}
+	before := add()
+	if !errors.Is(j.ApprovePermitByClick(before, []byte("cred"), 1, at), ErrTransition) {
+		t.Fatal("a click allowed a permit with no window open")
+	}
+	const vault = "fixture vault"
+	must(t, EnrollPasskey(dir, 0, at, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	must(t, j.ApproveWindow(nil, []byte("cred"), make([]byte, 32), at, NewWindowGrant(at), nil,
+		WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() WindowEnd { return "" }, Bindings: map[Action]bool{Merge: true}}))
+	w, err := j.Window(at)
+	must(t, err)
+	if !errors.Is(j.ApprovePermitByClick(before, []byte("cred"), w.Sequence+1, at), ErrTransition) {
+		t.Fatal("a click named another window")
+	}
+	if !errors.Is(j.ApprovePermitByClick(before, nil, w.Sequence, at), ErrTransition) {
+		t.Fatal("a click without a passkey credential")
+	}
+	post, err := j.Add(Request{Type: Post, Agent: "fixture", Reason: "r", Params: Object{"workspace": "T1", "channel": "C1", "thread_ts": nil, "text": "x"}}, PeerLabel{}, at)
+	must(t, err)
+	postFrozen, err := Freeze(post, Binding{Origin: "https://slack.com", Account: "slack:user:U1", Destination: Object{"workspace": "T1", "channel": "C1", "thread_ts": nil}}, "")
+	must(t, err)
+	if !errors.Is(j.ApprovePermitByClick(postFrozen, []byte("cred"), w.Sequence, at), ErrTransition) {
+		t.Fatal("a click approved a Slack post")
+	}
+	must(t, j.ApprovePermitByClick(before, []byte("cred"), w.Sequence, at.Add(time.Second)))
+	v, err := j.StartAsserted(before.ID, at.Add(time.Second))
+	must(t, err)
+	if !j.ClaimDispatch(v.ID) {
+		t.Fatal("claim")
+	}
+	must(t, j.SetResult(v.ID, Result{ConfirmedBy: "reply", Text: "Allowed once."}, at.Add(time.Second)))
+	after := add()
+	must(t, j.EndWindow(w.Sequence, at.Add(2*time.Second)))
+	if !errors.Is(j.ApprovePermitByClick(after, []byte("cred"), w.Sequence, at.Add(3*time.Second)), ErrTransition) {
+		t.Fatal("a click allowed a permit after the window ended")
+	}
+	must(t, j.Close())
+	j, err = OpenJournal(dir, at.Add(time.Minute), "")
+	must(t, err)
+	v, _, err = j.Get(before.ID, at.Add(time.Minute))
+	must(t, err)
+	if v.Status != "executed" {
+		t.Fatalf("after replay the click-approved permit is %s", v.Status)
 	}
 }

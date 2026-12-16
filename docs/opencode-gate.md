@@ -46,9 +46,22 @@ executed means the person allowed the gate to run that one command in the sessio
   folder, and the command as written, all escaped as untrusted text. An embedded command shows the code it runs.
 - **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
   presence assertion: no PRF and no write vault, as for question answers. Up to ten permits can share one
-  assertion, but a permit never shares a batch with another type, which needs the vault. Permits are never
-  covered by approve-all and never start by standing dispatch. A click under an open window and "Allow commands
-  like this" come in phase 18 slice 3.
+  assertion, but a permit never shares a batch with another type, which needs the vault. Permits never start
+  by standing dispatch.
+- **Allow once with a click** is offered while an approve-all window is open, only in a passkey session whose
+  latest assertion was made in that window, at or after it opened (the bar **Try again** uses). A `beacon open`
+  session never qualifies. The journal records the approval with the session's passkey credential and the window
+  (`click_window`), checks the window is still open, and on replay accepts it only if that window was open then.
+  The click covers one permit; it is not standing dispatch and does not count toward the window's start limits.
+- **Allow commands like this…** on a single permit's review shows the rule it would save: the same program and
+  subcommand with these options in any order. Scope options (`--repo`, `-R`, `--region`, `--profile`,
+  `--cluster`, `--namespace`, `-n`, `--context`, `--host`, `-h`, `--site`) keep their values; the others may be
+  anything. The person can pin or free each option and update the rule before approving. The passkey assertion
+  binds both the permit's hash and the rule's statement (`approve_permit_rule`), always as a passkey, never a
+  click. Once the approval is recorded, the service saves exactly that rule, from that proposal. Code an
+  interpreter runs is never offered a rule.
+- **Settings** lists the command rules with how often each matched, from the match record, and **Remove** deletes
+  one with a session: removing only narrows what runs without asking.
 - **Decline** works as for any proposal, with an optional note. `beacon act get` and `beacon act wait` return the
   note on a declined permit, and the gate passes it to the agent.
 - A permit from a run Beacon started belongs to that run, like its other proposals.
@@ -75,7 +88,8 @@ environment overrides both; a shell command the agent runs cannot change it.
 
 The approval service keeps the rules in its private state directory, in `command-rules.json` (`0600`). The first
 time a check needs the file, the service creates it with the seed rules. Beacon never adds a seed rule back after
-the owner removes it. No socket operation, MCP tool or Signal reply writes the file.
+the owner removes it. The review service adds a rule only after an approved "Allow commands like this" (see
+[answering a permit](#answering-a-permit)). No socket operation, MCP tool or Signal reply writes the file.
 
 ```json
 {

@@ -417,6 +417,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		enabled = types
 	}
+	commands := commandgate.NewStore(opts.StateDir, opts.Now)
 	proposed := func(kind approval.Action) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
@@ -428,7 +429,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
 		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake,
-		CheckCommand: commandgate.NewStore(opts.StateDir, opts.Now).Check}
+		CheckCommand: commands.Check}
 	if loops != nil {
 		socketOpts.CheckReviewLoop = loops.CheckIntake
 	}
@@ -486,6 +487,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return providerConfig.Status + " at startup; changed since the service started"
 		}
 		return providerConfig.Status
+	}
+	controls.SaveCommandRule, controls.RemoveCommandRule = commands.Add, commands.Remove
+	controls.CommandRules = func() ([]commandgate.Rule, map[string]int, error) {
+		rules, err := commands.Rules()
+		return rules, commands.Uses(), err
 	}
 	desk.SetActions(controls)
 	if providerConfig.MarkLoaded(opts.StateDir) == nil {

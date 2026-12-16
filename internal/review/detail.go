@@ -36,6 +36,7 @@ type detail struct {
 	Loop                         *loopStatement
 	LoopModels                   []loopModelChoice
 	Command                      *commandView
+	ClickAllow                   bool // approve-all is open and this passkey session may allow the permit once
 }
 
 // WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
@@ -135,6 +136,7 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	model.SlackPreview = slackDraft(v.Type, params)
 	if v.Type == approval.CommandPermit {
 		model.Command = commandDisplay(params)
+		model.ClickAllow = v.Status == "pending" && s.permitClickWindow(sess, at) > 0
 	}
 	return model, nil
 }

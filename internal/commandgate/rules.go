@@ -149,6 +149,115 @@ func Seeds() []Rule {
 	}
 }
 
+// ScopeOptions keep their values in a rule made from a request unless the person frees them: they choose
+// where a command acts (a repository, region, account, cluster or host).
+var ScopeOptions = []string{"--repo", "-R", "--region", "--profile", "--cluster", "--namespace", "-n", "--context", "--host", "-h", "--site"}
+
+// RuleFor makes the rule the person reviews from one permit's command: the same program and subcommand,
+// these options in any order, with the pinned options keeping their values and the rest any value. A flag
+// is always any value. Code an interpreter runs never gets a rule.
+func RuleFor(c Command, pinned map[string]bool, proposalID string, at time.Time) (Rule, error) {
+	if c.Embedded {
+		return Rule{}, errors.New("no rule for code an interpreter runs")
+	}
+	r := Rule{ID: "permit-" + strings.ToLower(strings.TrimPrefix(proposalID, "apr_")), Program: c.Program,
+		Subcommand: slices.Clone(c.Subcommand), Options: map[string]*string{}, From: proposalID, AddedAt: at.UTC()}
+	if r.Subcommand == nil {
+		r.Subcommand = []string{}
+	}
+	for _, o := range c.Options {
+		if o.Value != nil && pinned[o.Name] {
+			if prev, seen := r.Options[o.Name]; seen && (prev == nil || *prev != *o.Value) {
+				r.Options[o.Name] = nil // the same option given twice with different values cannot be pinned
+				continue
+			}
+			v := *o.Value
+			r.Options[o.Name] = &v
+		} else {
+			r.Options[o.Name] = nil
+		}
+	}
+	return r, r.check()
+}
+
+// Statement is the rule as the passkey assertion binds it: what it matches, not when it was saved.
+func (r Rule) Statement() approval.Object {
+	words := make([]any, len(r.Subcommand))
+	for i, w := range r.Subcommand {
+		words[i] = w
+	}
+	options := approval.Object{}
+	for name, v := range r.Options {
+		if v == nil {
+			options[name] = nil
+		} else {
+			options[name] = *v
+		}
+	}
+	return approval.Object{"id": r.ID, "program": r.Program, "subcommand": words, "options": options, "from": r.From}
+}
+
+// Add saves a rule made from an approved permit. Only the review service calls it, after the person's
+// passkey assertion bound the rule's statement.
+func (s *Store) Add(r Rule) error {
+	if r.From == seedFrom || r.AnyOptions {
+		return errors.New("only Beacon writes seed rules")
+	}
+	if err := r.check(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFile()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(file.Rules, func(o Rule) bool { return o.ID == r.ID }) {
+		return errors.New("a rule with this ID exists")
+	}
+	file.Rules = append(file.Rules, r)
+	return s.save(file)
+}
+
+// Remove deletes a rule, which only narrows what runs without asking.
+func (s *Store) Remove(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFile()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(file.Rules, func(o Rule) bool { return o.ID == id })
+	if i < 0 {
+		return os.ErrNotExist
+	}
+	file.Rules = slices.Delete(file.Rules, i, i+1)
+	return s.save(file)
+}
+
+// Uses counts each rule's recorded matches, in the current and previous match records.
+func (s *Store) Uses() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := map[string]int{}
+	for _, name := range []string{MatchesFile + ".1", MatchesFile} {
+		f, err := approval.OpenPrivate(filepath.Join(s.dir, name), os.O_RDONLY)
+		if err != nil {
+			continue
+		}
+		d := json.NewDecoder(io.LimitReader(f, matchesLimit*2))
+		for {
+			var e struct{ Rule string }
+			if d.Decode(&e) != nil {
+				break
+			}
+			counts[e.Rule]++
+		}
+		f.Close()
+	}
+	return counts
+}
+
 type rulesFile struct {
 	Version  int       `json:"version"`
 	SeededAt time.Time `json:"seeded_at"`
@@ -198,6 +307,11 @@ func (s *Store) Check(c Command) (string, error) {
 }
 
 func (s *Store) load() ([]Rule, error) {
+	file, err := s.loadFile()
+	return file.Rules, err
+}
+
+func (s *Store) loadFile() (rulesFile, error) {
 	path := filepath.Join(s.dir, RulesFile)
 	f, err := approval.OpenPrivate(path, os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
@@ -206,30 +320,31 @@ func (s *Store) load() ([]Rule, error) {
 		for i := range seeds {
 			seeds[i].AddedAt = at
 		}
-		if err := s.save(rulesFile{Version: rulesVersion, SeededAt: at, Rules: seeds}); err != nil {
-			return nil, err
+		file := rulesFile{Version: rulesVersion, SeededAt: at, Rules: seeds}
+		if err := s.save(file); err != nil {
+			return rulesFile{}, err
 		}
-		return seeds, nil
+		return file, nil
 	}
 	if err != nil {
-		return nil, err
+		return rulesFile{}, err
 	}
 	defer f.Close()
 	body, err := io.ReadAll(io.LimitReader(f, rulesMax+1))
 	if err != nil {
-		return nil, err
+		return rulesFile{}, err
 	}
 	if len(body) > rulesMax {
-		return nil, errors.New("command rules file is too large")
+		return rulesFile{}, errors.New("command rules file is too large")
 	}
 	var file rulesFile
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&file); err != nil || d.More() {
-		return nil, errors.New("command rules file is not valid")
+		return rulesFile{}, errors.New("command rules file is not valid")
 	}
 	if file.Version != rulesVersion {
-		return nil, fmt.Errorf("command rules file version %d is not supported", file.Version)
+		return rulesFile{}, fmt.Errorf("command rules file version %d is not supported", file.Version)
 	}
 	for i, r := range file.Rules {
 		if r.Options == nil {
@@ -237,10 +352,10 @@ func (s *Store) load() ([]Rule, error) {
 			file.Rules[i] = r
 		}
 		if err := r.check(); err != nil || slices.ContainsFunc(file.Rules[:i], func(o Rule) bool { return o.ID == r.ID }) {
-			return nil, fmt.Errorf("command rule %d is not valid", i)
+			return rulesFile{}, fmt.Errorf("command rule %d is not valid", i)
 		}
 	}
-	return file.Rules, nil
+	return file, nil
 }
 
 func (s *Store) save(file rulesFile) error {

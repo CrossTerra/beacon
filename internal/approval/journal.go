@@ -70,6 +70,8 @@ type frame struct {
 	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
 	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
 	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
+	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-111).
+	ClickWindow int64 `json:"click_window,omitempty"`
 	// Interrupted marks a loop run's failure recorded after the service began shutting down: the
 	// shutdown caused it, and replay keeps that classification.
 	Interrupted bool `json:"interrupted,omitempty"`
@@ -102,6 +104,8 @@ type View struct {
 	LoopGrant    int64             `json:"-"` // a loop child: the loop grant it was approved under
 	// DeclineNote is the person's note on a declined command permit, returned to the gate (DEC-111).
 	DeclineNote string `json:"-"`
+	// ClickWindow is the approve-all window a permit was allowed under by a click, for display.
+	ClickWindow int64 `json:"-"`
 }
 
 type proposalState struct {
@@ -1496,6 +1500,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 	} else {
+		// A click approval stands only if its window was open when it was recorded (DEC-111).
+		if e.ClickWindow != 0 && (e.Kind != "approved" || !j.clickWindowOpen(e.ClickWindow, time.UnixMilli(e.At))) {
+			return false
+		}
 		if s == nil || !foldTransition(s, e) {
 			return false
 		}
@@ -1512,6 +1520,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		s.Status = e.Kind
 		if e.Kind == "declined" && s.Type == CommandPermit {
 			s.DeclineNote = e.Note
+		}
+		if e.Kind == "approved" {
+			s.ClickWindow = e.ClickWindow
 		}
 		if s.Type == ReviewLoop {
 			switch e.Kind {
@@ -1663,7 +1674,8 @@ func foldTransition(s *proposalState, e frame) bool {
 	case "approved":
 		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) ||
-			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) {
+			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) ||
+			e.ClickWindow != 0 && (s.Type != CommandPermit || len(e.BatchChallenge) != 0) {
 			return false
 		}
 		if s.WhenReady() && !validateMergeApproval(s, e) {

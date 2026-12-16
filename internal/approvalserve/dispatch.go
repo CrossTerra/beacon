@@ -123,6 +123,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		return convert(p.CredentialTargets())
 	})
 	return review.Actions{
+		AllowPermit:    d.allowByClick,
 		DispatcherBusy: d.inFlight.Held,
 		Supports:       func(a approval.Action) bool { return d.handlers[a] != nil },
 		Resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
@@ -318,6 +319,32 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 	}
 	submitted = true
 	d.startWork(work, clearAndRelease)
+	return nil
+}
+
+// allowByClick approves one command permit by the person's click under the open approve-all window and
+// runs it (DEC-111). The review checked the session; the journal checks the window again.
+func (d *dispatcher) allowByClick(f approval.Frozen, credentialID []byte, window int64) error {
+	if d.ctx.Err() != nil {
+		return approval.ErrTransition
+	}
+	if !d.inFlight.TryLock() {
+		return approval.Refusal{Code: "busy"}
+	}
+	h := d.handlers[approval.CommandPermit]
+	if h == nil {
+		d.inFlight.Unlock()
+		return approval.Refusal{Code: "not_configured"}
+	}
+	token, err := h.Unlock(&f, nil)
+	if err == nil {
+		err = d.j.ApprovePermitByClick(f, credentialID, window, d.now())
+	}
+	if err != nil {
+		d.inFlight.Unlock()
+		return err
+	}
+	d.startWork([]readyAction{{f.ID, h, token}}, d.inFlight.Unlock)
 	return nil
 }
 
