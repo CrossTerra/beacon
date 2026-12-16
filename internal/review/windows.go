@@ -111,6 +111,10 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) (resu
 			_ = r.Pin.Close()
 		}
 	}()
+	if code, final := approval.FinalRunRefusal(err); final && p.Type == approval.Run {
+		s.refuseFinal(p, code)
+		return frozenWindowCard{reason: "Refused: " + approval.PreflightExplanation(code) + " Beacon closed this request."}
+	}
 	if err != nil || ctx.Err() != nil {
 		if errors.Is(err, approval.ErrReadSlotBusy) {
 			return frozenWindowCard{reason: prepareBusyReason}
@@ -123,6 +127,9 @@ func (s *Site) resolveWindowCard(ctx context.Context, p approval.Proposal) (resu
 	}
 	if (r.Pin != nil) != (p.Type == approval.Run) {
 		return frozenWindowCard{reason: "Did not resolve"}
+	}
+	if r.Busy != nil {
+		return frozenWindowCard{reason: "Checkout in use. Approve it on its own to queue it until the checkout is free."}
 	}
 	f, err := r.Freeze(p, "") // never take a model edit from the form
 	if err != nil || ctx.Err() != nil {
@@ -347,6 +354,10 @@ func (s *Site) windowControls(id string, at time.Time, sess session) pendingWind
 		}
 		if v.NotReady == approval.WindowStartLimit {
 			return pendingWindowControls{Covered: true, Message: "Waiting: start limit. Beacon will try automatically while this window is open."}
+		}
+		if v.NotReady == approval.WindowCheckoutBusy {
+			return pendingWindowControls{Covered: true, Rechecking: "Queued: checkout in use",
+				Message: "Queued: checkout in use. Beacon starts this run when the checkout is free, while this window is open."}
 		}
 		out := pendingWindowControls{Covered: true, Message: "Covered by approve-all."}
 		if v.NotReady != "" {

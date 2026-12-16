@@ -34,6 +34,17 @@ type dispatcher struct {
 	// retryFirst are ids whose last automatic read was refused by the recovery quota. They are
 	// served before older unknowns on the next pass so a full budget cannot starve them.
 	retryFirst []string
+	// queued are individually approved runs waiting for their checkout, with the pin from review.
+	queueMu   sync.Mutex
+	queued    []queuedRun
+	queueWake chan struct{}
+}
+
+// queuedRun keeps the reviewed directory pin of an approved run until its checkout is free.
+type queuedRun struct {
+	id     string
+	frozen approval.Frozen
+	pin    *supervisor.Directory
 }
 
 // dispatchSlot is a lock whose state review pages can peek at without taking it. The
@@ -65,7 +76,7 @@ func (s *dispatchSlot) Held() bool { return len(s.taken) != 0 }
 
 func newDispatcher(ctx context.Context, j *approval.Journal, now func() time.Time, handlers map[approval.Action]actionexec.Handler) *dispatcher {
 	return &dispatcher{ctx: ctx, j: j, now: now, handlers: handlers, failed: make(chan error, 1), lockToken: lockWindowToken,
-		mergeSlots: make(chan struct{}, approval.ApproveAllLimit), inFlight: newDispatchSlot()}
+		mergeSlots: make(chan struct{}, approval.ApproveAllLimit), inFlight: newDispatchSlot(), queueWake: make(chan struct{}, 1)}
 }
 
 // Status checks are advisory. A concurrent page can show the latest completed
@@ -197,7 +208,7 @@ func (d *dispatcher) saveTokens(save func() error) error {
 
 // submit commits one passkey approval. pins holds the review's checkout pins in item order;
 // a batch of Beacon's resume runs has one per run (DEC-89).
-func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer) error {
+func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []review.ApprovalPin) error {
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -225,8 +236,13 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		d.inFlight.Unlock()
 	}
 	submitted := false
+	var waiting []queuedRun // approved runs whose checkout is in use
+	var holders []string
 	defer func() {
 		if !submitted {
+			for _, q := range waiting {
+				_ = q.pin.Close()
+			}
 			clearAndRelease()
 		}
 	}()
@@ -288,10 +304,23 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		}
 		if local, ok := h.(*actionexec.RunHandler); ok {
 			var directory *supervisor.Directory
+			var queueIfBusy bool
 			if i < len(pins) {
-				directory, _ = pins[i].(*supervisor.Directory)
+				directory, _ = pins[i].Pin.(*supervisor.Directory)
+				queueIfBusy = pins[i].QueueIfBusy
 			}
 			release, err := local.Reserve(&f, directory)
+			if approval.IsCheckoutBusy(err) && queueIfBusy && directory != nil {
+				// Approve it now and start it when the checkout is free, with the pin from review.
+				holder := approval.CheckoutHolderOf(err)
+				owned, err := directory.Dup()
+				if err != nil {
+					return approval.Refusal{Code: "checkout_missing"}
+				}
+				waiting = append(waiting, queuedRun{id: f.ID, frozen: f, pin: owned})
+				holders = append(holders, holder)
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -315,8 +344,159 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		return err
 	}
 	submitted = true
-	d.startWork(work, clearAndRelease)
+	for i, q := range waiting {
+		if err := d.j.QueueApprovedRun(q.id, holders[i], d.now()); err != nil {
+			_ = q.pin.Close() // the approval lapses with the start window
+			continue
+		}
+		d.enqueue(q)
+	}
+	d.startWork(work, func() {
+		clearAndRelease()
+		if len(waiting) != 0 {
+			d.wakeQueue() // the checkout may have been released while this review held the dispatcher
+		}
+	})
 	return nil
+}
+
+func (d *dispatcher) enqueue(q queuedRun) {
+	d.queueMu.Lock()
+	defer d.queueMu.Unlock()
+	d.queued = append(d.queued, q)
+}
+
+func (d *dispatcher) wakeQueue() {
+	select {
+	case d.queueWake <- struct{}{}:
+	default:
+	}
+}
+
+// dropQueued removes a queued run and closes its pin.
+func (d *dispatcher) dropQueued(id string) {
+	d.queueMu.Lock()
+	defer d.queueMu.Unlock()
+	for i, q := range d.queued {
+		if q.id == id {
+			_ = q.pin.Close()
+			d.queued = slices.Delete(d.queued, i, i+1)
+			return
+		}
+	}
+}
+
+func (d *dispatcher) closeQueue() {
+	d.queueMu.Lock()
+	defer d.queueMu.Unlock()
+	for _, q := range d.queued {
+		_ = q.pin.Close()
+	}
+	d.queued = nil
+}
+
+// queueLoop starts approved runs when their checkout is free, and requeues covered runs that
+// were waiting for a checkout under approve-all. Waiting spends no retry time or provider reads.
+func (d *dispatcher) queueLoop(released <-chan struct{}, wakeWindow func()) error {
+	defer d.closeQueue()
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return nil
+		case <-released:
+			d.j.CheckoutReleased()
+			wakeWindow()
+		case <-d.queueWake:
+		case <-t.C:
+		}
+		if err := d.startQueued(); err != nil {
+			return err
+		}
+	}
+}
+
+func (d *dispatcher) startQueued() error {
+	d.queueMu.Lock()
+	queued := slices.Clone(d.queued)
+	d.queueMu.Unlock()
+	for _, q := range queued {
+		if d.ctx.Err() != nil {
+			return nil
+		}
+		at := d.now()
+		v, _, err := d.j.Get(q.id, at)
+		if err != nil || v.CheckoutWait == nil || !v.CheckoutWait.Approved {
+			d.dropQueued(q.id) // expired, cancelled or no longer this journal's queue
+			continue
+		}
+		if at.Before(v.CheckoutWait.ApprovedAt) {
+			// Wait for the clock rather than repeatedly taking and releasing the checkout.
+			continue
+		}
+		if !d.inFlight.TryLock() {
+			return nil // a confirmed review or window start goes first; try again shortly
+		}
+		err = d.startQueuedRun(q)
+		d.inFlight.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startQueuedRun takes the checkout with the reviewed pin, then starts the approved run as an
+// ordinary passkey-approved start. A checkout still in use leaves it queued.
+func (d *dispatcher) startQueuedRun(q queuedRun) error {
+	h, ok := d.handlers[approval.Run].(interface {
+		actionexec.Handler
+		Reserve(*approval.Frozen, *supervisor.Directory) (func(), error)
+	})
+	if !ok {
+		d.dropQueued(q.id)
+		return nil
+	}
+	release, err := h.Reserve(&q.frozen, q.pin)
+	if approval.IsCheckoutBusy(err) {
+		if err := d.j.QueueApprovedRun(q.id, approval.CheckoutHolderOf(err), d.now()); err != nil && !errors.Is(err, approval.ErrTransition) && !errors.Is(err, approval.ErrStopping) {
+			return err
+		}
+		return nil
+	}
+	if errors.Is(err, approval.ErrStopping) {
+		d.dropQueued(q.id)
+		return nil
+	}
+	if release != nil {
+		defer release()
+	}
+	v, startErr := d.j.StartAsserted(q.id, d.now())
+	if errors.Is(startErr, approval.ErrTransition) {
+		// The clock may have stepped back since selection. Keep the reviewed pin;
+		// the next pass either tries again or drops an expired or cancelled approval.
+		return nil
+	}
+	d.dropQueued(q.id) // Reserve keeps its own copy of the pin
+	switch {
+	case errors.Is(startErr, approval.ErrStopping):
+		return nil
+	case startErr != nil:
+		return startErr
+	}
+	if err != nil {
+		code := "checkout_changed" // the reviewed pin no longer matches the approved checkout
+		var refused approval.Refusal
+		if errors.As(err, &refused) {
+			code = refused.Code
+		}
+		if err := d.j.FailUnclaimed(q.id, approval.Result{ConfirmedBy: "pre_dispatch", Error: code}, d.now()); err != nil && !errors.Is(err, approval.ErrTransition) {
+			return err
+		}
+		return nil
+	}
+	return d.runStarted(h, v, keychain.Secret{})
 }
 
 func (d *dispatcher) startWork(work []readyAction, release func()) {

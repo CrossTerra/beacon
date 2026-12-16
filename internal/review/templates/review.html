@@ -188,6 +188,11 @@
 <p><code>{{.ID}}</code> · {{visible .Status}} (version {{.Version}})</p>
 {{if eq .Status "merged_otherwise"}}<p>GitHub reports that the pull request was merged elsewhere. Beacon did not approve or attempt this proposal.</p>{{end}}
 {{if eq .Status "closed"}}<p>GitHub reports that the pull request was closed without merging. Beacon did not approve or attempt this proposal.</p>{{end}}
+{{if eq .Status "refused"}}<p class="notice notice-error" data-final-refusal>Refused: <code>{{visible .TransitionReason}}</code>{{with .FinalRefusal}} · {{.}}{{end}} Approving cannot help, so Beacon closed this request. It was not approved or attempted.</p>
+{{else if .FinalRefusal}}<p class="notice notice-error" data-final-refusal>Refused at the last check: <code>{{visible .WindowPreflightCode}}</code> · {{.FinalRefusal}} Approving cannot help.</p>{{end}}
+{{with .CheckoutWait}}<p class="notice" data-checkout-queued>Queued: checkout in use{{if .HolderRunner}} by <a href="/p/{{.Holder}}"><code>{{.HolderRunner}}</code></a>{{else if .Holder}} by <a href="/p/{{.Holder}}">another request</a>{{end}}. {{if .Approved}}Approved. Beacon starts this run when the checkout is free, within the ten-minute start window and before the proposal expires.{{else}}Beacon starts this run when the checkout is free, while approve-all covers it.{{end}}</p>{{end}}
+{{if .QueuedRunExpired}}<p class="notice">The queued approval expired before the run could start (<code>{{.TransitionReason}}</code>). Nothing launched. To try again, ask the proposer for a fresh proposal and approve it in a new review.</p>{{end}}
+{{if and (eq .Status "expired") (eq .TransitionReason "cancelled_by_person")}}<p>You cancelled this run while it was queued for its checkout. It never started.</p>{{end}}
 {{if .WhenReady}}
 <p>Merge when ready · pinned head <code>{{index .Params "head"}}</code> · deadline <time>{{index .Params "deadline"}}</time>.</p>
 {{if eq .Status "needs_reapproval"}}<p>Beacon stopped before dispatch and lost the unlocked credential. Review and approve again before the original deadline.</p>{{end}}
@@ -326,6 +331,14 @@
   <button type="submit">Cancel waiting merge</button>
 </form>
 {{end}}
+{{if and .CheckoutWait .CheckoutWait.Approved}}
+<form method="post" action="/decline">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  <input type="hidden" name="version" value="{{.Version}}">
+  <button type="submit">Cancel queued run</button>
+</form>
+{{end}}
 {{end}}
 
 {{define "decline-form"}}
@@ -350,6 +363,7 @@
     {{if .OriginalModel}}<dt>Originally proposed model</dt><dd><bdi>{{visible .OriginalModel}}</bdi></dd>{{end}}
   </dl>
   {{template "fields" .Facts}}
+  {{if .QueueIfBusy}}<p class="notice">If you approve, this run queues and starts when the checkout is free, within the ten-minute start window and before the proposal expires. If it is still busy when the time runs out, the approval expires without launching the run.</p>{{end}}
   {{if .GmailReview}}
   <section aria-label="Gmail draft">
   <h3>Gmail draft (untrusted text)</h3>

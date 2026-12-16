@@ -66,6 +66,10 @@ An attempt timeout without a new verdict does not extend the retry ceiling or ch
 The pinned head, destination checks, read and start budgets, and durable one-shot write barrier do not change.
 Retry timing is memory-only; local audit frames carry only the proposal reference, time and any fixed refusal
 code. Signal receives no retry frames. The signed-in review and scoped action status can show the last code.
+A covered run whose checkout another run holds is [queued](go-approvals.md#queued-runs) instead: it makes no
+checks and spends no retry time until a checkout is released, then starts only through the same window checks,
+start limits and one-shot permit. A run whose preflight finds a refusal that approving cannot lift is closed as
+[refused](go-approvals.md#refused-runs); that closes a proposal and never approves or starts one.
 
 A [when-ready merge](go-approvals.md#approve-a-merge-before-it-is-ready) authorizes only one attempt on the
 pinned head, under the specified CI, review, Bugbot and merge-state gates, before its exact deadline. Approval
@@ -1070,7 +1074,10 @@ ordinary Signal forwarding.
          `.git`. For `agent.run`, Beacon does not run Git or create worktrees; only an approved review loop does,
          as described [above](#review-loops-git-worktrees-and-restarts). The worktree name is in the hashed parameters;
          the selected directory's device/inode and branch are in the approval binding. One run can claim the
-         same directory at a time, even through different names. A descriptor stays pinned from freeze and
+         same directory at a time, even through different names. A passkey-approved run queues only if the
+         frozen review showed the queue notice. It keeps the reviewed descriptor and starts only after a claim
+         is released and the same binding and launch checks pass, within the ten-minute start window and before
+         the proposal expires. A restart or shutdown lapses the approval. A descriptor stays pinned from freeze and
          the bootstrap enters it, then refuses exec if the approved directory, worktree membership or HEAD has changed. The reaper
          registers its group before a durable one-shot permit releases the child. The exact approved prompt is
          staged on an anonymous descriptor before release. No service environment, credential or unrelated
@@ -1079,7 +1086,10 @@ ordinary Signal forwarding.
          and worktree and verified directory identity. Only the journal supplies the OpenCode session ID;
          neither review nor the Signal projection exposes it. The journal proves what Beacon recorded, not that
          OpenCode still has the session. Continuation intake is off until the owner opts in after Signal accepts
-         the field; refusal records nothing in the journal. Optional PATH additions are owner-listed absolute
+         the field; refusal records nothing in the journal. Intake also refuses, recording nothing, a continuation
+         no later journal state can make valid: a missing or out-of-scope earlier run (the same ownership as
+         action status), another checkout or worktree name, or an earlier run that ended without a session.
+         Optional PATH additions are owner-listed absolute
          directories, not symlink entries, owned by the service user or root and not world-writable. Group write is refused
          except on macOS for service-user-owned directories in `admin` (GID 80), whose members can already
          become root with `sudo` on standard macOS. Beacon checks them at settings load and immediately before
@@ -1088,7 +1098,8 @@ ordinary Signal forwarding.
        own configuration and sign-in; it is not sandboxed. Run output stays in private files. With delivery
        configured, the ordered outbox sends the capped report or failure detail sealed as `owner+agents`, marked
        as untrusted runner text. It uses a separate, origin-bound app key from the unattended vault, never a
-       provider write token or a credential from the runner.
+       provider write token or a credential from the runner. A run Beacon closed as refused before approval is
+       sent as a decline record whose reason is the fixed refusal code, with no sealed part.
       See [Go approvals](go-approvals.md).
 
 ## Known limits

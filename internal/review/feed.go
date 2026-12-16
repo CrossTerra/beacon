@@ -137,6 +137,9 @@ func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) 
 		run := formatRun(*item.Run, at)
 		row.Run = &run
 	}
+	if item.Queued {
+		row.State = "Approved · queued: checkout in use"
+	}
 	for i, step := range item.Steps {
 		if i == len(item.Steps)-1 && step.State == item.Changed.State && step.At.Equal(item.Changed.At) {
 			break
@@ -222,6 +225,8 @@ func actionStateLabel(state string) string {
 		return "Merged elsewhere"
 	case "closed":
 		return "Pull request closed"
+	case approval.RunRefused:
+		return "Refused"
 	default:
 		return "Unknown state"
 	}

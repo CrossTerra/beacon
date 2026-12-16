@@ -2,6 +2,7 @@ package approval
 
 import (
 	"crypto/sha256"
+	"errors"
 	"math"
 	"regexp"
 	"slices"
@@ -131,9 +132,9 @@ func RedactRunSessionIDs(text string) string {
 
 // RunContinuation looks up a prior launch in this journal, never in OpenCode's state.
 // Callers must supply the current target's verified directory identity, not a path or proposer input.
+// A refusal no later journal state can lift is a FinalRefusal; continue_running is not final.
 func (j *Journal) RunContinuation(params Object, checkoutID string) (session, model string, ended time.Time, err error) {
-	id := text(params, "continue")
-	if id == "" {
+	if text(params, "continue") == "" {
 		return "", "", time.Time{}, nil
 	}
 	j.mu.Lock()
@@ -141,24 +142,77 @@ func (j *Journal) RunContinuation(params Object, checkoutID string) (session, mo
 	if !j.healthy() {
 		return "", "", time.Time{}, ErrJournalUnhealthy
 	}
-	prior := j.runsByID[id]
-	var refused Refusal
+	prior := j.runsByID[text(params, "continue")]
+	err = checkContinuation(prior, params)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
 	switch {
-	case prior == nil:
-		refused = Refusal{Code: "continue_unknown", Detail: "The earlier run is not in this Beacon journal."}
-	case prior.Status == "started" || prior.Status == "outcome_unknown" || prior.Status == "executed" && prior.RunnerState != RunnerClosed:
-		refused = Refusal{Code: "continue_running", Detail: "The earlier run has not been confirmed closed."}
 	case prior.Frozen == nil:
-		refused = Refusal{Code: "continue_no_session", Detail: "The earlier run has no usable OpenCode session recorded."}
-	case checkoutID == "" || checkoutID != text(prior.Frozen.Destination, "checkout_id") ||
-		text(params, "checkout") != text(prior.Frozen.Params, "checkout") || text(params, "worktree") != text(prior.Frozen.Params, "worktree"):
-		refused = Refusal{Code: "continue_other_target", Detail: "The earlier run did not use this checkout and worktree."}
+		err = finalRefusal("continue_no_session") // it ended without ever being approved
+	case checkoutID == "" || checkoutID != text(prior.Frozen.Destination, "checkout_id"):
+		err = finalRefusal("continue_other_target")
 	case prior.Status != "executed" || !prior.RunOutcome.Kind.terminal() || !ValidRunSessionID(prior.RunOutcome.SessionID):
-		refused = Refusal{Code: "continue_no_session", Detail: "The earlier run has no usable OpenCode session recorded."}
+		err = finalRefusal("continue_no_session")
 	default:
 		return prior.RunOutcome.SessionID, runDisplayParam(prior.Frozen.Params, "model"), prior.runAt, nil
 	}
-	return "", "", time.Time{}, refused
+	return "", "", time.Time{}, err
+}
+
+// CheckRunContinuation refuses, before anything is recorded, a continue that no later state of this
+// journal can make valid: an earlier run not visible in the caller's scope, one proposed for
+// another checkout or worktree name, or one that ended without a usable OpenCode session.
+// Directory identity is left to review and launch, which pin the directory.
+func (j *Journal) CheckRunContinuation(params Object, peer PeerLabel) error {
+	if text(params, "continue") == "" {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() {
+		return ErrJournalUnhealthy
+	}
+	prior := j.runsByID[text(params, "continue")]
+	if prior != nil && prior.Peer.RunID != peer.RunID {
+		return finalRefusal("continue_unknown")
+	}
+	err := checkContinuation(prior, params)
+	var final FinalRefusal
+	if err != nil && !errors.As(err, &final) {
+		return nil // the earlier run can still close; review decides
+	}
+	if err == nil && (prior.Frozen == nil || prior.Status != "executed" || !prior.RunOutcome.Kind.terminal() ||
+		!ValidRunSessionID(prior.RunOutcome.SessionID)) {
+		err = finalRefusal("continue_no_session")
+	}
+	return err
+}
+
+// checkContinuation checks the earlier run without a directory. A refusal here is final except
+// continue_running. On success the earlier run has settled and names the same target.
+func checkContinuation(prior *proposalState, params Object) error {
+	switch {
+	case prior == nil:
+		return finalRefusal("continue_unknown")
+	case text(params, "checkout") != text(prior.Params, "checkout") || text(params, "worktree") != text(prior.Params, "worktree"):
+		// Review can change only a proposal's model, so these names never change.
+		return finalRefusal("continue_other_target")
+	case !prior.runSettled():
+		return Refusal{Code: "continue_running", Detail: "The earlier run has not been confirmed closed."}
+	}
+	return nil
+}
+
+// runSettled reports whether a run proposal can never launch or record another outcome.
+func (s *proposalState) runSettled() bool {
+	switch s.Status {
+	case "executed":
+		return s.RunnerState == RunnerClosed
+	case "pending", "approved", "started", "outcome_unknown", "waiting", "needs_reapproval":
+		return false
+	}
+	return true // declined, withdrawn, expired, refused or failed before launch
 }
 
 // MaxRunSpendUSD bounds runner-reported step costs and the total stored in the journal.

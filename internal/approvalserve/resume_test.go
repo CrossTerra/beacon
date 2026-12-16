@@ -95,16 +95,18 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	must(t, os.Rename(b, b+"-old"))
 	must(t, os.MkdirAll(filepath.Join(b, ".git"), 0o700))
 	must(t, os.WriteFile(filepath.Join(b, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
-	if _, page := web.request(http.MethodPost, "/freeze", form, 409); !strings.Contains(page, "continue_other_target") {
+	if _, page := web.request(http.MethodPost, "/freeze", form, 409); !strings.Contains(page, "continue_other_target") ||
+		!strings.Contains(page, "Beacon closed this request") {
 		t.Fatalf("a run whose checkout changed did not end the batch: %s", page)
 	}
-	// A run withdrawn after the card rendered is not approved with the others.
+	// Approving cannot lift that refusal, so the run is closed as refused, not left waiting on a passkey.
 	ids := form["id"]
-	answer, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "withdraw", "id": ids[1]}, 0)
+	answer, err := actsocket.Call(t.Context(), opts.StateDir, approval.Object{"op": "get", "id": ids[1]}, 0)
 	must(t, err)
-	if !strings.Contains(string(answer), `"withdrawn"`) {
-		t.Fatalf("could not withdraw the resume proposal: %s", answer)
+	if !strings.Contains(string(answer), `"status":"refused"`) {
+		t.Fatalf("the refused resume proposal was not closed: %s", answer)
 	}
+	// A run closed after the card rendered is not approved with the others.
 	web.request(http.MethodPost, "/freeze", form, 409)
 	card, form = resumeCardForm(&web)
 	if !strings.Contains(card, first.Runner) || strings.Contains(card, second.Runner) || len(form["id"]) != 1 || form["id"][0] != ids[0] {
@@ -133,7 +135,7 @@ func TestServeResumesRunsAShutdownStopped(t *testing.T) {
 	}
 	checkResumeProposal(t, resumes[first.Runner], first.Runner, "a")
 	checkResumeProposal(t, resumes[second.Runner], second.Runner, "b")
-	if resumes[first.Runner].Status != "executed" || resumes[second.Runner].Status != "withdrawn" {
+	if resumes[first.Runner].Status != "executed" || resumes[second.Runner].Status != approval.RunRefused || resumes[second.Runner].TransitionReason != "continue_other_target" {
 		t.Fatalf("wrong outcomes: %s, %s", resumes[first.Runner].Status, resumes[second.Runner].Status)
 	}
 }

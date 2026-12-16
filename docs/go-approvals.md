@@ -762,12 +762,59 @@ By default `beacon act types` omits the field and `propose` refuses it with `con
 writing anything to the journal or delivery queue. The switch controls new proposals, not existing records.
 
 Resolve or launch can refuse with `continue_unknown` (not in this journal), `continue_running` (not yet
-confirmed closed), `continue_other_target` (checkout or worktree does not match), or `continue_no_session`
-(no usable OpenCode session recorded, including older runs). A malformed runner ID is `invalid` at `/params/continue`.
+confirmed closed, including an earlier proposal that has not run), `continue_other_target` (checkout or worktree
+does not match), or `continue_no_session` (no usable OpenCode session recorded, including older runs). A
+malformed runner ID is `invalid` at `/params/continue`.
+
+Only `continue_running` can change before approval: the earlier run may still close. The others are final.
+When `propose` can already tell, it refuses with the code before writing anything to the journal or delivery
+queue: an earlier run that is missing or outside the caller's status scope (`continue_unknown`), one proposed for another checkout or
+worktree name, including another name for the same directory (`continue_other_target`), or one that ended
+without a usable OpenCode session (`continue_no_session`). Directory identity is checked only by review and
+launch, which pin the directory. A final refusal found there [closes the proposal as `refused`](#refused-runs).
 
 The one-use assertion covers that snapshot. A checkout can have more than one name, but only one run can
-claim a directory (by device/inode) at a time. If it is busy the proposal stays pending. Worktrees and other
-checkouts in distinct directories can run in parallel.
+claim a directory (by device/inode) at a time. Worktrees and other checkouts in distinct directories can run in
+parallel. A run whose directory another run or loop holds is [queued](#queued-runs), not refused.
+
+#### Queued runs
+
+Review of a run whose checkout is in use shows the run holding it, when known, and says that approving
+queues the run. If the checkout becomes busy after review and the frozen card did not show that notice, the
+approval is refused with `checkout_busy`; start a fresh review. After a passkey approval that queues a run,
+Beacon keeps the reviewed directory pin and records a local
+`run_queued` mark, with no record sequence. The run stays `approved`, with `waiting_on: "checkout"` in status
+and **Queued: checkout in use** on its page and in **Incoming**. When any run or loop releases a checkout,
+Beacon takes the claim with the reviewed pin, makes the
+normal checks and starts the run as an ordinary passkey-approved start. A checkout still in use leaves it
+queued. If the clock steps back before the approval time, the run stays queued without extending its
+deadlines. If the checkout no longer matches the approval, the start fails with that code before launch. If
+the run cannot start within ten minutes of approval or before the proposal expires, the queue ends as `expired`,
+with reason `start_window_passed` or `proposal_expired`. Nothing launches. To try again, ask the proposer for
+a fresh proposal and approve it in a new review. A restart or shutdown expires it, as it expires any approval that
+did not start, and **Cancel queued run** ends it as `expired` with reason `cancelled_by_person`. Neither
+starts anything.
+
+Under approve-all, a covered run whose checkout is in use is queued the same way while it stays pending: its
+row says **Queued: checkout in use**, it is not waiting on a passkey, and Beacon spends no retry time or checks
+on it until a checkout is released, then checks it again in proposal order. The wait does not count toward
+the transient retry ceiling. If the window ends first, the run waits on a passkey like any other uncovered
+request, and a fresh review can offer to queue it. The approve-all sheet leaves out a run whose checkout is
+in use; approve it on its own to queue it.
+
+Status names the holding run (`checkout_holder`) only to a caller that could already read that run's status;
+the review page links to it.
+
+#### Refused runs
+
+When review, the approve-all sheet or standing approve-all preflight finds a final refusal for a pending run,
+Beacon closes the proposal with the terminal status `refused` and the code, instead of leaving it waiting on a
+passkey: approving cannot help. Nothing was approved or attempted. The proposer sees `status: "refused"` and
+`refusal` in `beacon act get`, `beacon act wait` (which treats it as ended) and `beacon_action_status`.
+Configured delivery sends it like other terminal outcomes, as
+[`app.action.declined` with the code as its reason](#journal-and-record-delivery). The page shows
+**Refused** with the reason and no Approve control. A pending run whose last recorded preflight was final, for
+example from an older build, also has no Approve control; it can still be declined.
 
 Beacon keeps a directory descriptor from freeze through the handoff and reads branch metadata relative
 to it. An abandoned or expired freeze releases the descriptor. After the durable start, Beacon checks
@@ -1443,6 +1490,13 @@ those bytes unchanged. A conflict stops the head until explicit resume. When the
 resume can rebuild for corrected settings. Local labels (PID and executable) and a proposer's context never go
 to Signal. Without a trusted Slack intake lookup, Slack records use the person's own subject.
 
+A [refused run](#refused-runs) is an action frame with the next sequence. The record contract has no refusal
+type, so it is delivered as `app.action.declined` on the run's subject, with the fixed refusal code as
+`metadata.reason` (`continue_unknown`, `continue_other_target` or `continue_no_session`) and no sealed part;
+the person's own decline keeps the reason `person_declined`. The local `run_queued` mark of a
+[queued run](#queued-runs) has no sequence and is never delivered; its later `.started` follows the
+`.approved` record as for any approved run. Older builds cannot read a journal with either frame.
+
 The delivery worker waits 30 seconds after a retryable failure, then doubles the delay up to 15 minutes. A
 longer `Retry-After` from a rate limit or server failure takes precedence (up to an hour). New proposals do not
 shorten the wait or clear a stop. A stop frame records when delivery stopped and how, as Beacon observed it: a server refusal by HTTP status class
@@ -1539,7 +1593,8 @@ one-shot write, and read-back rules. Opening-batch approvals are individual; onl
 - **Soft start limit: five per minute by default.** An excess request stays pending and appears as
   **Waiting: start limit**. Beacon tries waiting requests in proposal order as slots free up. It rechecks
   coverage and preflight: a request cannot start after expiry, after withdrawal, or under a replacement window
-  using the old window's authority. A final preflight refusal requires **Try again** or individual review.
+  using the old window's authority. A final preflight refusal requires **Try again** or individual review,
+  except that a run with a final refusal is [refused](#refused-runs).
 - **Hard tripwire: 100 per hour by default.** The first otherwise eligible attempt above the hourly cap
   ends approve-all without starting that request, even if it would also hit the soft limit. The request stays pending.
 
@@ -1579,7 +1634,9 @@ deferred merge needs a new assertion. A covered proposal stays `pending` without
 approve-all evaluates it, waits for a start slot, or retries a transient preflight refusal. Needs you shows
 **Re-checking (mergeability)** or **Re-checking (Beacon is busy)** during retries. An open window doesn't cover
 every proposal. Status reports the window and its deadline separately. A merge already approved and waiting
-on checks is not waiting on a passkey.
+on checks is not waiting on a passkey. Nor is a run [queued for its checkout](#queued-runs), approved or
+covered: status reports `waiting_on: "checkout"` instead. A run that cannot be approved at all is
+[refused](#refused-runs), not left waiting.
 
 `mergeability_unknown` and a `busy` refusal from an occupied provider read slot are transient. An exhausted
 hourly read quota also reports `busy` but is final. If the dispatcher itself is occupied, the request stays
@@ -1591,7 +1648,9 @@ unless GitHub reports `blocked`, `draft`, or `behind`. A `behind` verdict is fin
 updating the head would change the proposal's pin. These comparisons detect a base move observed after submission;
 Beacon doesn't infer when a branch moved from a commit timestamp. A conflict on the same observed base, or
 one without evidence of base movement, is final. So are `already_merged`, a changed head or destination,
-checks that aren't passing, `continue_other_target`, and authorization or policy refusals.
+checks that aren't passing, and authorization or policy refusals. For a run, `continue_unknown`,
+`continue_other_target` and `continue_no_session` close the proposal as [refused](#refused-runs), and
+`checkout_busy` [queues it](#queued-runs) outside the retry schedule.
 
 Beacon waits 15, 30, then 60 seconds between attempts, staying at 60 seconds thereafter. The total time
 from the first transient refusal is at most five minutes by default. Set `window_preflight_retry_seconds`
@@ -1603,7 +1662,7 @@ A timed-out recheck that returns no new verdict keeps the previous refusal and a
 the original ceiling. A timeout on the initial attempt does not start a retry schedule.
 
 After a final refusal, the retry deadline, or the end of the window, a still-pending proposal waits on a
-passkey. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as
+passkey, except a refused run, which is closed. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as
 `preflight_code` when waiting on a passkey. A local audit frame records refusals and other retry outcomes
 that did not dispatch. A successful dispatch uses the ordinary start frame. Retry audit frames do not go
 to Signal, advance proposal versions, or restore retries on restart. Older builds cannot read the new
@@ -1659,7 +1718,10 @@ takes every entry and the journal's change signal from one journal sample, so a 
 change after the sample wakes the wait.
 It projects proposal lifecycle, the confirmed PR creation receipt, and, for runs, the runner ID and a locally recorded finish or failure.
 It also reports the live window (`approval_window.open` and `not_after` if open), the canonical `review_url`
-for pending review, and `waiting_on: "passkey"` when appropriate. Window changes alone don't advance a proposal's
+for pending review, and `waiting_on: "passkey"` when appropriate. A run queued for its checkout reports
+`waiting_on: "checkout"` and, when the caller owns the run holding it, its runner ID as `checkout_holder`.
+When its start window or proposal expires, status reports `expired` and a fixed `reason`. A refused run
+reports `refusal` with the fixed code. Window changes alone don't advance a proposal's
 version or end a versioned wait early; read without a wait for the current snapshot.
 That outcome survives runner cleanup and does not prove Signal delivery. Supervised runs cannot use it
 to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](commands.md#beacon-act) send the same
@@ -1786,7 +1848,10 @@ source's subtotal as a lower bound ("at least"), and says how many held items ar
 Beacon reads it only as a private regular file, after checking the session and without holding the session lease,
 then checks the session again before rendering, so a stalled read cannot delay sign-out or revocation. Held items are not sent until Phase 5 adds release. Neither row shows
 record or item content, keys, rules or refusal text, and neither grants any authority. If an individual preview cannot be built, that row keeps its
-summary and **Open details** link but offers no approval or batch selection. The top bar shows the full Beacon
+summary and **Open details** link but offers no approval or batch selection. A covered run
+[queued for its checkout](#queued-runs) shows **Queued: checkout in use** as its state. A
+[refused run](#refused-runs) leaves Needs you and appears in **Incoming** as **Refused** with its code. No row or
+page offers an Approve control for a run whose current preflight state is final. The top bar shows the full Beacon
 logo on all screens. The **Needs you**, **Incoming**, and **Sent** links move into the menu on very narrow
 screens. With scripts enabled, selecting **Needs you** or **Incoming** closes the menu. The menu also has
 **Refresh**, settings, help, and **Your drafts** when the draft inbox supports it and there are drafts to show.

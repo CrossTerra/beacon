@@ -39,6 +39,15 @@ and configured Signal delivery sends the decline record, including any note in s
 If an existing GitHub read shows that a pending merge's pull request was merged elsewhere or closed without
 merging, Beacon retires the proposal and shows what happened on its page. It was not approved or attempted.
 
+A run that approving cannot help is not left waiting on a passkey. `propose` refuses a `continue` it can already
+tell is final, such as one naming a run that used another checkout or worktree, before recording anything. A
+final refusal found later by review or approve-all closes the proposal as `refused` with the code; it is
+delivered like other outcomes and has no Approve control. A run whose checkout another run holds is queued:
+once approved with a queue notice in review, or while approve-all covers it, it starts when the checkout is free
+and its authority is still live. A queued passkey approval expires if it can't start within ten minutes or before
+the proposal expires; trying again needs a fresh proposal and approval. See
+[queued runs](go-approvals.md#queued-runs) and [refused runs](go-approvals.md#refused-runs).
+
 ## Writes, recovery and delivery
 
 Each handler checks the account and destination after a durable start. Most actions make one write or launch;

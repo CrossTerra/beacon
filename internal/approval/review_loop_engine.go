@@ -632,6 +632,7 @@ func (j *Journal) foldLoopChild(p *Proposal) bool {
 // view snapshots a proposal and, for a loop, the status of each of its children.
 func (j *Journal) view(s *proposalState) View {
 	v := s.snapshot()
+	v.CheckoutWait = j.checkoutWait(s)
 	if s.Type != ReviewLoop || s.LoopState == nil {
 		return v
 	}
