@@ -30,6 +30,15 @@ done
 bash scripts/test-checkout.sh
 bash scripts/test-contract-order.sh
 /bin/bash scripts/test-install.sh
+if command -v node >/dev/null; then
+	node --test integrations/opencode-gate/test/gate.test.js
+	echo "opencode gate: ok"
+elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+	echo "opencode gate: CI needs Node.js 20 or newer for the plugin tests" >&2
+	exit 1
+else
+	echo "opencode gate: Node.js not installed here; CI runs the plugin tests"
+fi
 if command -v shellcheck >/dev/null; then
 	shellcheck scripts/*.sh
 	echo "shellcheck: ok"

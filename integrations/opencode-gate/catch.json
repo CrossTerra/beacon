@@ -1,0 +1,16 @@
+{
+  "catch": {
+    "gh": { "depth": 2 },
+    "aws": { "depth": 2 },
+    "acli": { "depth": 3 },
+    "gog": { "depth": 2 },
+    "beacon": { "depth": 2 },
+    "kubectl": { "depth": 1 },
+    "argocd": { "depth": 2 },
+    "terragrunt": { "depth": 1 },
+    "tofu": { "depth": 1 },
+    "terraform": { "depth": 1 },
+    "psql": { "depth": 0 },
+    "git": { "depth": 1, "only": ["push"] }
+  }
+}

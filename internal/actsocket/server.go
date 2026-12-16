@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
@@ -79,6 +80,9 @@ type Options struct {
 	// journal; only the separate, public summary and warnings may go to the caller.
 	ShowRules    func(context.Context) (approval.Object, error)
 	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
+	// CheckCommand matches a command the OpenCode gate parsed against the person's command rules and
+	// returns the matching rule's ID, or "" (DEC-111). Nil answers unavailable.
+	CheckCommand func(commandgate.Command) (string, error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -518,6 +522,28 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		return approval.Object{"queued": true}
 	case "propose", "rules-propose":
 		return s.store(ctx, peer, o)
+	case "command-check":
+		// Any admitted peer, including a supervised run, gets the same answer: a rule only lets the
+		// gate run a command in the caller's own process.
+		if approval.CheckKeys(o, "", "op", "command") != nil {
+			return invalid("")
+		}
+		c, err := commandgate.ParseCommand(o["command"])
+		var bad commandgate.Invalid
+		if errors.As(err, &bad) {
+			return invalid("/command" + string(bad))
+		}
+		if s.opts.CheckCommand == nil {
+			return failure("unavailable")
+		}
+		rule, err := s.opts.CheckCommand(c)
+		if err != nil {
+			return failure("unavailable")
+		}
+		if rule == "" {
+			return approval.Object{"rule": nil}
+		}
+		return approval.Object{"rule": rule}
 	case "gmail-status":
 		if peer.RunID != "" {
 			return failure("forbidden")

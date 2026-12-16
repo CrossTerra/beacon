@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -418,7 +419,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
-		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake}
+		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake,
+		CheckCommand: commandgate.NewStore(opts.StateDir, opts.Now).Check}
 	if loops != nil {
 		socketOpts.CheckReviewLoop = loops.CheckIntake
 	}

@@ -136,6 +136,12 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   passkey session and a fresh, one-use assertion over the frozen claim, then record a local marker before sending.
   Neither the socket nor an approval window can confirm a claim. This controls what Beacon sends, not what Signal
   can record or claim on its own server.
+- **Command rules.** A [command rule](opencode-gate.md#command-rules) only answers the
+  [OpenCode gate's](opencode-gate.md) `command-check`: it lets the plugin run a command in the person's own
+  OpenCode process. Beacon performs nothing and releases no credential for it. Only the service writes
+  `command-rules.json`, creating it once with read-only [seed rules](../internal/commandgate/rules.go); no socket
+  operation, MCP tool or Signal reply adds or changes a rule. A file the service cannot read or parse never
+  matches ([`Store.Check`](../internal/commandgate/rules.go)).
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,
@@ -771,7 +777,9 @@ ordinary Signal forwarding.
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
    one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs never contain item
    content, rule matches (including matches on content), keys, tokens, bodies (including request bodies),
-   or error text. `beacon run` prints a fixed message for each reason. Passkey registration
+   or error text. `beacon run` prints a fixed message for each reason. The gate's `command-matches.jsonl` is not a
+   log: like the journal, it is a private (`0600`) local record of what ran, holding each parsed command a rule
+   allowed, and it is never sent. Passkey registration
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
@@ -1102,6 +1110,13 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
+- **The OpenCode gate is a guard, not a boundary.** It holds an agent's own tool calls. It does not see what a
+  program does once it runs (a test script that sends an email, a Git alias that runs a shell command, a script
+  file run by an interpreter), and code running as the same user can talk to a provider directly or edit
+  OpenCode's configuration outside a gated session. Its parser decides which program a command runs; a shell
+  construct it reads differently from the shell can let a command through. The plugin refuses tool calls that name
+  its files or Beacon's state, but a command can reach them without naming them. The corpus in
+  [`test/corpus.json`](../integrations/opencode-gate/test/corpus.json) measures what it catches.
 - **A classic GitHub write token reaches the whole account.** To read Bugbot's check runs on private
   repositories the `github-write` slot can hold a classic token with `repo`, which Beacon requires on save. GitHub
   does not narrow that token to the repositories Beacon merges: every write that unseals the slot, including

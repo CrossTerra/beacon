@@ -118,6 +118,12 @@ running or waiting for reapproval at once; Beacon also allows one loop per pull 
 malformed `git` or an out-of-range `active_loops` prevents the run configuration from loading. Beacon reads both at
 startup.
 
+## Command rules
+
+The approval service keeps the [OpenCode gate's](opencode-gate.md) rules in its private `command-rules.json` and
+logs each match to `command-matches.jsonl`, both `0600` in its state directory. The service creates the rules file with
+the seed rules the first time a check needs it. See [command rules](opencode-gate.md#command-rules) for the format.
+
 ## The Signal key
 
 This section describes an administrator-made collector, set up with `beacon init` or `beacon key set`. Pairing

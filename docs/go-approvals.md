@@ -1643,7 +1643,8 @@ The Go supervisor can attribute a connection to a live run using the kernel PID,
 or context. Attribution is pinned
 at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped to the same run, or to the
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
-the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show`,
+the configured origin), `open` (issues a browser sign-in code, not authority to approve) and `command-check`
+(matches a parsed command against the [command rules](opencode-gate.md#command-rules), for any admitted peer). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports

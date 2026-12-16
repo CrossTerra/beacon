@@ -658,6 +658,7 @@ beacon act get ID
 beacon act wait ID[@VERSION]... [--until changed|ended] [--timeout SECONDS]
 beacon act withdraw ID
 beacon act resume-delivery
+beacon act command-check < COMMAND.json
 ```
 
 This is the client for the same-user service socket ([approvals](approvals.md)). `propose`
@@ -711,6 +712,12 @@ beacon act wait apr_A@4 apr_B@2 --until ended --timeout 86400
 When it exits 0, report the ended entries and run it again with the remaining IDs and their latest versions.
 On exit 3, run it again or check in later. On exit 1, check `beacon act types` or `beacon_action_status` before
 waiting again. A status read never approves, retries or stops anything.
+
+`command-check` reads one parsed command from standard input,
+`{ program, subcommand, options: [{ name, value }], arguments, embedded? }`, and prints `{"rule": ID}` when one of
+the person's [command rules](opencode-gate.md#command-rules) allows it, or `{"rule": null}`. A match is logged
+before it is answered. A rules file or match record the service cannot use answers `unavailable` (exit 1). Any admitted
+peer, including a supervised run, gets the same answer. The [OpenCode gate](opencode-gate.md) uses it.
 
 A request reads no credential. Until an action type is configured, `propose`
 answers `type_disabled` or `not_configured`. There is no command to approve, list or quit. `resume-delivery` wakes the journal's
