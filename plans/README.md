@@ -139,6 +139,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-118 | A work grant stops approving children at its budget, its deadline or when the person ends it, and erases the credential. A restart erases the credential and moves a live grant to `needs_reapproval`; one fresh assertion resumes it without extending anything. |
 | DEC-119 | The work loop proposes new coding work as `agent.work`, and its follow-up steps as children of that grant. |
 | DEC-121 | No new provider action types (Winton, 16 Dec 2026). An effect goes through the [OpenCode gate](../docs/opencode-gate.md) as a command the person allows, unless it needs a guarantee a command approval cannot give: a write pinned to reviewed state or deferred until ready, recipient and destination checks, or exactly-once delivery with read-back. Existing actions stay. The planned generic `command` action is dropped. |
+| DEC-122 | The work loop may propose Gmail sends (Winton, 16 Dec 2026). Amends DEC-73 and DEC-74 for one supervised run: the work loop's journaled job (DEC-120) may propose `gmail.send` and read its own sends' status; every other supervised run, including the loop's coder runs and review loop runs, is still refused. Each send keeps DEC-73's guarantees: one individual passkey assertion, the hourly send cap, never a batch, window or standing dispatch. Checked at socket intake, journal intake and replay. |
 
 ## Change markers
 

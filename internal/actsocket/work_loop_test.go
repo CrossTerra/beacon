@@ -64,3 +64,80 @@ func TestWorkLoopJobProposesReviewLoops(t *testing.T) {
 		t.Fatalf("the work loop cannot read its review loop: %v", status)
 	}
 }
+
+// Of all supervised runs, only the work loop's job may propose and follow Gmail sends (DEC-122). Each one
+// still needs its own passkey review.
+func TestWorkLoopJobProposesGmailSends(t *testing.T) {
+	const job, other = "run_01m6a6ft00e81840g2081040g3", "run_01m6a6ft00e81840g2081040g4"
+	var attribute atomic.Value
+	attribute.Store("")
+	var placed atomic.Int32
+	dir, s := fixture(t, Options{
+		Enabled: []approval.Action{approval.GmailSend},
+		PlaceGmail: func(context.Context, approval.Request) (approval.GmailPlacement, error) {
+			placed.Add(1)
+			return approval.GmailPlacement{Account: "owner@example.test", Owner: true}, nil
+		},
+		Attribute: func(int) (string, error) { return attribute.Load().(string), nil },
+	}, socketLimits, false)
+	at := s.opts.Now()
+	p, err := s.journal.AddWorkLoop(approval.Object{"checkout": "playbook", "model": "anthropic/claude-x"}, at)
+	check(t, err)
+	f, err := approval.Freeze(p, approval.Binding{Account: "darwin:user:fixture", Destination: approval.Object{"checkout_id": "vol:1/inode:2", "branch": "main"}}, "")
+	check(t, err)
+	check(t, s.journal.ApproveAll([]approval.Frozen{f}, []byte{1}, nil, at))
+	_, err = s.journal.StartAsserted(p.ID, at)
+	check(t, err)
+	check(t, s.journal.RecordWorkLoopJob(p.ID, job, at))
+	call := func(request object) object {
+		t.Helper()
+		b, err := Call(t.Context(), dir, request, 0)
+		check(t, err)
+		out, err := approval.ParseObject(b)
+		check(t, err)
+		return out
+	}
+	listsGmail := func() bool {
+		types, _ := call(object{"op": "action-types"})["types"].([]any)
+		for _, typ := range types {
+			if typ.(object)["type"] == string(approval.GmailSend) {
+				return true
+			}
+		}
+		return false
+	}
+	send := object{"op": "propose", "type": "gmail.send", "reason": "Tell Sam the fix shipped.", "agent": object{"name": "loop"},
+		"approval_required": true, "params": object{"to": []any{"sam@example.test"}, "subject": "Fixed", "body": "The fix is merged."}}
+	attribute.Store(other)
+	if listsGmail() {
+		t.Fatal("another run is offered Gmail sends")
+	}
+	if out := call(send); out["error"] != "forbidden" || placed.Load() != 0 {
+		t.Fatalf("another run proposed a Gmail send: %v", out)
+	}
+	attribute.Store(job)
+	if !listsGmail() {
+		t.Fatal("the work loop is not offered Gmail sends")
+	}
+	out := call(send)
+	id, _ := out["id"].(string)
+	if id == "" || placed.Load() != 1 {
+		t.Fatalf("the work loop could not propose a Gmail send: %v", out)
+	}
+	for _, op := range []string{"action-status", "gmail-status"} {
+		if status := call(object{"op": op, "id": id}); status["status"] != "pending" {
+			t.Fatalf("the work loop cannot read its Gmail send with %s: %v", op, status)
+		}
+	}
+	v, _, err := s.journal.Get(id, at)
+	check(t, err)
+	if v.Peer.RunID != job || v.BatchEligible() {
+		t.Fatalf("the send is not the loop's own individual proposal: peer %q batch %v", v.Peer.RunID, v.BatchEligible())
+	}
+	attribute.Store(other)
+	for _, op := range []string{"action-status", "gmail-status"} {
+		if status := call(object{"op": op, "id": id}); status["error"] == nil {
+			t.Fatalf("another run read the loop's Gmail send with %s: %v", op, status)
+		}
+	}
+}

@@ -78,7 +78,8 @@ job, so they have a supervised run's restrictions: their proposals are never cov
 an ordinary batch (DEC-114), and `start_session` gives them the released playbook without your personal digest.
 Command permits from the loop still batch with each other.
 
-The loop may propose `agent.review_loop`, which no other supervised run can (DEC-120). Beacon records the loop's
+The loop may propose `agent.review_loop` (DEC-120) and `gmail.send` (DEC-122), which no other supervised run can.
+Each Gmail send still needs your own passkey assertion and counts against the hourly send cap. Beacon records the loop's
 job in the journal (`work_loop_job`, with only the two IDs) before the job can run, and checks it at intake and on
 replay. Each review loop still needs its own passkey assertion.
 

@@ -41,7 +41,7 @@ func gmailToolError(code string) approval.Object {
 	case "submission_unconfirmed":
 		message = "Submission was not confirmed. Check Beacon's review page before attempting another proposal."
 	case "forbidden":
-		message = "Supervised runs cannot use these Gmail tools."
+		message = "Of supervised runs, only the work loop can use these Gmail tools."
 	case "not_found":
 		message = "No matching local Gmail proposal was found."
 	case "stopped", "send_refused", "busy", "credential_unavailable", "unavailable":

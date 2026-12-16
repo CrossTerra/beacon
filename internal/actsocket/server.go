@@ -545,7 +545,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		return approval.Object{"rule": rule}
 	case "gmail-status":
-		if peer.RunID != "" {
+		if s.supervisedPrivateAction(peer, approval.GmailSend) {
 			return failure("forbidden")
 		}
 		id, bad := requestID(o, "op", "id")
@@ -866,12 +866,12 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 }
 
 // supervisedPrivateAction is an action a supervised run cannot propose or read. The work loop's job may
-// propose review loops (DEC-120); no other run may (DEC-100).
+// propose review loops (DEC-120) and Gmail sends (DEC-122); no other run may (DEC-100, DEC-73).
 func (s *Server) supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
 	if peer.RunID == "" {
 		return false
 	}
-	if a == approval.ReviewLoop {
+	if a == approval.ReviewLoop || a == approval.GmailSend {
 		return !s.journal.IsWorkLoopJob(peer.RunID)
 	}
 	return a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft

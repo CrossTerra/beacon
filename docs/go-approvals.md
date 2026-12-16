@@ -1671,7 +1671,7 @@ to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](comma
 `action-status` requests and print what this tool would return; `wait` repeats the batched request, each at
 most 40 seconds, until its condition or its own deadline. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
-omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
+omits rules for supervised connections, and Gmail for all of them but the [work loop's](work-loop.md) (DEC-122). For other peers it describes the MCP edit format for rules.
 
 Each MCP call opens a new same-user socket connection. Window eligibility uses the same kernel peer,
 login session, coalition and run attribution checks as CLI calls; `clientInfo.name` is only a display label.

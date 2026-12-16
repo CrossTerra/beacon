@@ -87,7 +87,8 @@ func TestWorkLoopMessagesAreJournaledAndReplayed(t *testing.T) {
 	must(t, j.Close())
 }
 
-func TestWorkLoopJobMayProposeReviewLoops(t *testing.T) {
+// Of all supervised runs, only the work loop's job may propose review loops (DEC-120) and Gmail sends (DEC-122).
+func TestWorkLoopJobMayProposeReviewLoopsAndGmailSends(t *testing.T) {
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	dir := scratch(t)
 	j, err := OpenJournal(dir, at, "")
@@ -117,6 +118,16 @@ func TestWorkLoopJobMayProposeReviewLoops(t *testing.T) {
 	if _, err := j.Add(loop, PeerLabel{RunID: other}, at); err == nil {
 		t.Fatal("another supervised run proposed a review loop")
 	}
+	mail := Request{Type: GmailSend, Agent: "loop", Reason: "Tell Alice it shipped.", Params: newGmailParams(), ApprovalRequired: true}
+	place := GmailPlacement{Account: "owner@example.test"}
+	mailFromLoop, err := j.AddGmail(mail, PeerLabel{RunID: job}, at, place)
+	must(t, err)
+	if mailFromLoop.BatchEligible() {
+		t.Fatal("the loop's Gmail send can join a batch")
+	}
+	if _, err := j.AddGmail(mail, PeerLabel{RunID: other}, at, place); err == nil {
+		t.Fatal("another supervised run proposed a Gmail send")
+	}
 	must(t, j.Close())
 	j, err = OpenJournal(dir, at.Add(time.Minute), "")
 	must(t, err)
@@ -125,5 +136,8 @@ func TestWorkLoopJobMayProposeReviewLoops(t *testing.T) {
 	}
 	if v, _, err := j.Get(fromLoop.ID, at.Add(time.Minute)); err != nil || v.Peer.RunID != job {
 		t.Fatalf("the loop's review loop after replay: %+v %v", v.Peer, err)
+	}
+	if v, _, err := j.Get(mailFromLoop.ID, at.Add(time.Minute)); err != nil || v.Peer.RunID != job || v.Type != GmailSend {
+		t.Fatalf("the loop's Gmail send after replay: %+v %v", v.Peer, err)
 	}
 }

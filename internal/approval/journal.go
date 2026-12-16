@@ -711,8 +711,8 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
 		return Proposal{}, ErrTransition
 	}
-	if p.Type == ReviewLoop && p.Peer.RunID != "" && j.workLoopJobs[p.Peer.RunID] == "" {
-		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-120)
+	if (p.Type == ReviewLoop || p.Type == GmailSend) && p.Peer.RunID != "" && j.workLoopJobs[p.Peer.RunID] == "" {
+		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-120, DEC-122)
 	}
 	if p.Type == ReviewLoop && !j.validLoopProposal(p) {
 		return Proposal{}, ErrTransition
@@ -1475,7 +1475,8 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
 		}
-		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
+		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) ||
+			e.Proposal.Peer.RunID != "" && j.workLoopJobs[e.Proposal.Peer.RunID] == "") {
 			return false
 		}
 		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {

@@ -149,7 +149,7 @@ func ValidGmailHistoryID(s string) bool {
 }
 
 func (j *Journal) AddGmail(r Request, peer PeerLabel, at time.Time, placement GmailPlacement) (Proposal, error) {
-	if peer.RunID != "" || !placement.valid(r, false) {
+	if !placement.valid(r, false) {
 		return Proposal{}, Invalid("/gmail_placement")
 	}
 	return j.addRequest(r, peer, at, nil, nil, &placement, nil)
