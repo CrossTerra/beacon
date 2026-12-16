@@ -133,6 +133,10 @@ Signal, without handing those services' credentials or unfiltered content to any
 | DEC-113 | Messages to the work loop need a passkey (Winton, 15 Dec 2026). One presence assertion binds the exact text, the delivery (steer or queue) and the session; Beacon journals the message before posting it and never retries an undelivered one. |
 | DEC-114 | New work from the work loop always asks (Winton, 15 Dec 2026). Proposals attributed to the loop's job carry a journal mark, set at commit and checked on replay, that keeps them out of ordinary batches, window opening sheets and standing dispatch regardless of `approval_required`. |
 | DEC-115 | Beacon wakes an idle work loop only with fixed text built from its own journal: a proposal the loop made ended, a held command was answered, or an interval passed. No text from Signal, providers or agents is copied into a wake-up. |
+| DEC-116 | The work grant (Winton, 15 Dec 2026; [phase 20](phase-20.md)). One individual passkey assertion with PRF approves an `agent.work` statement (ask, checkout and worktree, repository, base and branch, brief and model, covered steps, review loop fields, merge method, budget, a deadline at most 24 hours away) and starts its coder run. It never joins a batch, window or standing dispatch. When the steps include a pull request or merge, the assertion unseals the GitHub write credential, held in locked memory for the grant only and erased when it ends. |
+| DEC-117 | Children of a work grant name it in `params.grant` and are approved by it only if they match the statement exactly: continuations of its coder run, a pull request from its branch to its base, a review loop on that pull request with the statement's review fields, and a when-ready merge of that pull request at a head its review loop approved. They carry a journal mark and never join batches, windows or standing dispatch. Anything else asks. Amends DEC-100 for review loops under a grant. |
+| DEC-118 | A work grant stops approving children at its budget, its deadline or when the person ends it, and erases the credential. A restart erases the credential and moves a live grant to `needs_reapproval`; one fresh assertion resumes it without extending anything. |
+| DEC-119 | The work loop proposes new coding work as `agent.work`, and its follow-up steps as children of that grant. |
 
 ## Change markers
 
@@ -171,6 +175,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 17 | [The review loop: one approval from brief to merge](phase-17.md) (DEC-100 to DEC-109) | proposed | 13, 16 |
 | 18 | [Command permits for the OpenCode gate](phase-18.md) (DEC-111) | built; live use unverified | DEC-47, DEC-69, DEC-110 |
 | 19 | [The work loop](phase-19.md) (DEC-112 to DEC-115) | proposed | 18, DEC-59, DEC-75, DEC-77 |
+| 20 | [The work grant: one approval per piece of work](phase-20.md) (DEC-116 to DEC-119) | proposed | 19, DEC-76, DEC-100 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).
