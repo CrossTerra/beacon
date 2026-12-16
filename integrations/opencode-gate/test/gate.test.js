@@ -131,12 +131,15 @@ test("it fails closed when Beacon cannot take the request", async () => {
   assert.equal(event.effect, "deny")
 })
 
-test("withdrawn and failed requests are refusals", async () => {
-  for (const status of ["withdrawn", "failed"]) {
-    const event = shell("gh pr merge 1")
-    await createGate({ run: fakeBeacon({ outcomes: [{ status }] }).run }).evaluate(event)
-    assert.equal(event.effect, "deny")
-  }
+test("a withdrawn request is a refusal, and a failed one is asked again", async () => {
+  const withdrawn = shell("gh pr merge 1")
+  await createGate({ run: fakeBeacon({ outcomes: [{ status: "withdrawn" }] }).run }).evaluate(withdrawn)
+  assert.equal(withdrawn.effect, "deny")
+  const beacon = fakeBeacon({ outcomes: [{ status: "failed" }, { status: "executed" }] })
+  const failed = shell("gh pr merge 1")
+  await createGate({ run: beacon.run }).evaluate(failed)
+  assert.equal(failed.effect, "allow")
+  assert.equal(beacon.calls.filter((c) => c.args[1] === "propose").length, 2)
 })
 
 test("the gate's files and Beacon's state cannot be touched", async () => {

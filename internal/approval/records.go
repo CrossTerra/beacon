@@ -47,7 +47,7 @@ func (p Proposal) queuesSignalRecord(kind string) bool {
 	if p.loopLinked() && !p.LoopRecords {
 		return false // default-deny: only an explicit loop opt-in delivers loop records
 	}
-	if p.SignalLocalOnly || mergeRetirement(kind) || p.Type == Rules || p.Type == HubSpotDraft {
+	if p.SignalLocalOnly || mergeRetirement(kind) || p.Type == Rules || p.Type == HubSpotDraft || p.Type == CommandPermit {
 		return false
 	}
 	switch {
@@ -136,7 +136,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 	sealed := Object{}
 	subject := "signal:actor:" + who.Person
 	switch s.Type {
-	case Rules, HubSpotDraft:
+	case Rules, HubSpotDraft, CommandPermit:
 		return nil, Invalid("/type")
 	case Merge:
 		if n, ok := s.Params["number"].(int64); ok {

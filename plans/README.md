@@ -165,7 +165,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 15 | [HubSpot marketing email drafts](phase-15.md) (DEC-96) | live use unverified | 14 |
 | 16 | [Start with what matters, and follow many proposals at once](phase-16.md) (DEC-97 to DEC-99) | proposed | 13 |
 | 17 | [The review loop: one approval from brief to merge](phase-17.md) (DEC-100 to DEC-109) | proposed | 13, 16 |
-| 18 | [Command permits for the OpenCode gate](phase-18.md) (DEC-111) | slice 1 built | DEC-47, DEC-69, DEC-110 |
+| 18 | [Command permits for the OpenCode gate](phase-18.md) (DEC-111) | slices 1 and 2 built | DEC-47, DEC-69, DEC-110 |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).

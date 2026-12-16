@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -124,6 +125,10 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		required, requiredOK := args["approval_required"].(bool)
 		if _, present := args["approval_required"]; present && !requiredOK {
 			return rulesToolError("invalid", "approval_required must be a boolean.")
+		}
+		if action == string(approval.CommandPermit) {
+			// Only the OpenCode gate proposes permits, for a command it is holding (DEC-111).
+			return rulesToolError("invalid", "command.permit is proposed only by the OpenCode gate.")
 		}
 		if action == string(approval.Rules) {
 			// The socket's raw rules format is for owner management. MCP must not
@@ -414,6 +419,9 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 	}
 	if status == "outcome_unknown" {
 		out["message"] = "Beacon has not confirmed the outcome. Check the original proposal; do not re-propose it."
+	}
+	if note, ok := answer["note"].(string); ok && status == "declined" && note != "" && utf8.RuneCountInString(note) <= 4000 {
+		out["note"] = note // a declined command permit's note, for the OpenCode gate (DEC-111)
 	}
 	return out
 }

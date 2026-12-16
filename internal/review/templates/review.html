@@ -159,6 +159,18 @@
 </dl>
 {{end}}
 
+{{define "command"}}
+<h3>Command: <code><bdi>{{visible .Heading}}</bdi></code></h3>
+{{if .Embedded}}<p class="notice"><strong>Runs code that names a program Beacon holds.</strong> No rule can allow this; allow it only once.</p>
+<pre><bdi>{{visible .Code}}</bdi></pre>
+{{else}}{{if .Lines}}<dl>
+{{range .Lines}}<dt><code><bdi>{{visible .Key}}</bdi></code></dt><dd><pre><bdi>{{visible .Value}}</bdi></pre></dd>{{end}}
+</dl>{{else}}<p>No arguments or options.</p>{{end}}{{end}}
+<p><strong>In</strong> <code><bdi>{{visible .Cwd}}</bdi></code></p>
+<h4>As written (untrusted text)</h4>
+<pre><bdi>{{visible .AsWritten}}</bdi></pre>
+{{end}}
+
 {{define "slack-preview"}}
 <h3>Slack message preview</h3>
 {{if .Special}}<p><strong>Slack special mentions:</strong> broadcasts and user-group mentions can notify other people. Review the exact source.</p>{{end}}
@@ -287,7 +299,7 @@
   <pre><bdi>{{visible .Reason}}</bdi></pre>
 {{end}}
 <h2>Parameters</h2>
-{{if eq .Type "beacon.rules"}}{{else if .Loop}}{{template "loop-statement" .Loop}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
+{{if eq .Type "beacon.rules"}}{{else if .Command}}{{template "command" .Command}}{{else if .Loop}}{{template "loop-statement" .Loop}}{{else if .SlackPreview}}{{template "slack-preview" .SlackPreview}}{{else}}
 {{template "fields" .Fields}}
 {{end}}
 <details>
@@ -397,6 +409,13 @@
   {{template "fields" .Destination}}
   <pre><bdi>{{visible .Exact}}</bdi></pre></details>
   </section>
+  {{else if .Command}}
+  {{template "command" .Command}}
+  <p>Allowing it lets the OpenCode gate run this one command, with your logins, in the session that is holding it.</p>
+  <details><summary>Show exact parameters</summary>
+    <h3>Bound destination</h3>{{template "fields" .Destination}}
+    <pre><bdi>{{visible .Exact}}</bdi></pre>
+  </details>
   {{else if eq .Type "github.pr.create"}}
   {{with .Frozen.Params}}
   <h3>Open in <bdi>{{visible (index . "repo")}}</bdi></h3>

@@ -28,11 +28,13 @@ type held struct {
 	target           string // nonempty only for a separate settings assertion
 	google           string // Google setup generation, never a generic credential save
 	disconnectGoogle bool
-	window           *approval.WindowGrant
-	expires          time.Time
-	pin              io.Closer
-	pins             []io.Closer
-	fromList         bool // presentation only; never used to authorize a write
+	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-111).
+	presence bool
+	window   *approval.WindowGrant
+	expires  time.Time
+	pin      io.Closer
+	pins     []io.Closer
+	fromList bool // presentation only; never used to authorize a write
 }
 
 type operation uint8
@@ -86,6 +88,7 @@ type approvalCard struct {
 	HubSpotReview                  *approval.HubSpotReview
 	FromList                       bool
 	Loop                           *loopStatement
+	Command                        *commandView
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -193,6 +196,11 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		http.Error(w, "Resume interrupted runs separately from other requests", http.StatusBadRequest)
 		return
 	}
+	permits := permitCount(proposals)
+	if permits != 0 && permits != len(proposals) {
+		http.Error(w, "Allow commands separately from other requests", http.StatusBadRequest)
+		return
+	}
 	selected := ""
 	if models, ok := r.PostForm["model"]; ok {
 		if len(proposals) != 1 || proposals[0].Type != approval.Run || len(models) != 1 || models[0] == "" ||
@@ -231,7 +239,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	ctx, cancel := context.WithDeadlineCause(parent, deadline, errFreezeDeadline)
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
-	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you"}
+	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you", presence: permits != 0}
 	defer func() { item.close() }()
 	var cards []approvalCard
 	var hashes []string
@@ -297,11 +305,20 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		if p.Type == approval.ReviewLoop {
 			cards[len(cards)-1].Loop = loopView(nil, &f)
 		}
+		if p.Type == approval.CommandPermit {
+			cards[len(cards)-1].Command = commandDisplay(f.Params)
+		}
 	}
 	if freezeStopped(w, ctx) {
 		return
 	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}
+	if item.presence {
+		page.Title, page.Button = "Allow these commands once", "Allow with passkey"
+		if len(cards) == 1 {
+			page.Title = "Allow this command once"
+		}
+	}
 	if item.fromList {
 		page.ReturnTo = "/#row-" + ids[0]
 	}
@@ -381,7 +398,7 @@ func (s *Site) buildHold(cred passkey.Stored, rev selection, item held, instance
 		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
 		"salt":      base64.RawURLEncoding.EncodeToString(cred.Salt), "id": base64.RawURLEncoding.EncodeToString(cred.ID),
 	}
-	if item.disconnectGoogle {
+	if item.disconnectGoogle || item.presence {
 		options["kind"] = "presence"
 		delete(options, "salt")
 	}
@@ -553,17 +570,19 @@ func (s *Site) takeChallenge(r *http.Request, op operation) (held, bool) {
 	return item, true
 }
 
-func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (held, []byte) {
+// openAssertion verifies the assertion and, except for a presence-only approval of command permits,
+// opens the write vault. ok is false after it has written the refusal.
+func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operation) (authorized held, key []byte, ok bool) {
 	item, ok := s.takeChallenge(r, op)
 	if !ok {
 		http.Error(w, "passkey challenge refused: the review expired, was replaced, or is no longer current", http.StatusConflict)
-		return held{}, nil
+		return held{}, nil, false
 	}
 	defer func() { item.close() }()
 	creds, err := passkey.List(s.state)
 	if err != nil {
 		http.Error(w, "passkey assertion refused", http.StatusConflict)
-		return held{}, nil
+		return held{}, nil, false
 	}
 	raw := func(name string) []byte {
 		b, err := base64.RawURLEncoding.Strict().DecodeString(r.PostForm.Get(name))
@@ -591,12 +610,29 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		}
 		if !current {
 			http.Error(w, "selection no longer current", http.StatusConflict)
-			return held{}, nil
+			return held{}, nil, false
+		}
+		if item.presence {
+			// The hold was built from command permits alone, for the approval route only. The
+			// dispatcher refuses an approval without a vault key unless every item is a permit.
+			if op != approveOneOrBatch || item.window != nil {
+				break
+			}
+			s.sessions.mu.Lock()
+			_, current := s.currentSelection(item.selection, s.now())
+			s.sessions.mu.Unlock()
+			if !current {
+				http.Error(w, "selection no longer current", http.StatusConflict)
+				return held{}, nil, false
+			}
+			authorized := item
+			item.pin, item.pins = nil, nil
+			return authorized, nil, true
 		}
 		if op == approveOneOrBatch && len(item.items) == 1 && s.actions.BeforeUnseal != nil {
 			if err := s.actions.BeforeUnseal(item.items[0]); err != nil {
 				refused(w, "Approve actions", err)
-				return held{}, nil
+				return held{}, nil, false
 			}
 		}
 		prf := raw("prf_output")
@@ -606,7 +642,7 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 		key, err := passkey.OpenVault(s.state, id, prf, rp.Origin)
 		if errors.Is(err, passkey.ErrReset) {
 			http.Error(w, "stop beacon serve and run beacon setup --reset-passkeys", http.StatusConflict)
-			return held{}, nil
+			return held{}, nil, false
 		}
 		if err == nil {
 			s.sessions.mu.Lock()
@@ -615,16 +651,26 @@ func (s *Site) openAssertion(w http.ResponseWriter, r *http.Request, op operatio
 			if !current {
 				clear(key)
 				http.Error(w, "selection no longer current", http.StatusConflict)
-				return held{}, nil
+				return held{}, nil, false
 			}
 			authorized := item
 			item.pin, item.pins = nil, nil
-			return authorized, key
+			return authorized, key, true
 		}
 		break
 	}
 	http.Error(w, "passkey assertion refused", http.StatusUnauthorized)
-	return held{}, nil
+	return held{}, nil, false
+}
+
+func permitCount(proposals []approval.Proposal) int {
+	n := 0
+	for _, p := range proposals {
+		if p.Type == approval.CommandPermit {
+			n++
+		}
+	}
+	return n
 }
 
 // Routes that need the dispatcher. ServeHTTP peeks at it before the session is used or
@@ -671,8 +717,8 @@ func validReviewAgain(path string) bool {
 }
 
 func (s *Site) consume(w http.ResponseWriter, r *http.Request, op operation) {
-	item, key := s.openAssertion(w, r, op)
-	if key == nil {
+	item, key, ok := s.openAssertion(w, r, op)
+	if !ok {
 		return
 	}
 	defer item.close()

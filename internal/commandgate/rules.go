@@ -1,3 +1,7 @@
+// Package commandgate keeps the rules that let the OpenCode gate run a caught command without asking
+// (DEC-111). The gate plugin parses each shell command; Beacon matches the parsed command against the
+// person's rules. A rule only ever lets the plugin run a command in the person's own process: Beacon
+// performs nothing and releases no credential.
 package commandgate
 
 import (
@@ -16,6 +20,14 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 )
+
+// Command and Option are the gate's parsed command, shared with command.permit.
+type (
+	Command = approval.Command
+	Option  = approval.Option
+)
+
+const maxSubcommand, maxOptions = 3, 64
 
 const (
 	// RulesFile and MatchesFile live in the service's private state directory.
@@ -80,11 +92,11 @@ func (r Rule) check() error {
 	if !ruleIDPattern.MatchString(r.ID) || !fromPattern.MatchString(r.From) || r.AddedAt.IsZero() {
 		return errors.New("rule identity")
 	}
-	if !programPattern.MatchString(r.Program) || len(r.Subcommand) > maxSubcommand || r.AnyOptions && !seed {
+	if !approval.CommandProgram.MatchString(r.Program) || len(r.Subcommand) > maxSubcommand || r.AnyOptions && !seed {
 		return errors.New("rule shape")
 	}
 	for _, w := range r.Subcommand {
-		if !wordPattern.MatchString(w) && !(seed && seedWordPattern.MatchString(w)) {
+		if !approval.CommandWord.MatchString(w) && !(seed && seedWordPattern.MatchString(w)) {
 			return errors.New("rule subcommand")
 		}
 	}
@@ -92,7 +104,7 @@ func (r Rule) check() error {
 		return errors.New("rule options")
 	}
 	for name, value := range r.Options {
-		if !optionPattern.MatchString(name) || value != nil && !validValue(*value) {
+		if !approval.CommandOption.MatchString(name) || value != nil && !approval.ValidCommandValue(*value) {
 			return errors.New("rule options")
 		}
 	}

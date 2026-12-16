@@ -30,7 +30,7 @@ const (
 	Lifetime = 24 * time.Hour
 )
 
-func (a Action) local() bool { return a == Run || a == Rules }
+func (a Action) local() bool { return a == Run || a == Rules || a == CommandPermit }
 
 // WindowEligible reports whether the action type can use approve-all.
 func (a Action) WindowEligible() bool { return a == Merge || a == PRCreate || a == Post || a == Run }
@@ -144,7 +144,8 @@ var destinationSchemas = map[Action]map[string]field{
 	Rules:    {"collector": {choices: []any{"signal-collector"}}, "base": paramsSchemas[Rules]["base"]},
 	GmailSend: {"thread_id": paramsSchemas[GmailSend]["thread_id"], "in_reply_to": paramsSchemas[GmailSend]["in_reply_to"],
 		"latest": {pattern: gmailID.pattern, optional: true}},
-	HubSpotDraft: {"portal": positive, "template_id": positive, "updated_at": {max: 35}},
+	HubSpotDraft:  {"portal": positive, "template_id": positive, "updated_at": {max: 35}},
+	CommandPermit: {"program": {pattern: CommandProgram}},
 }
 
 func (f field) matches(v any) bool {
@@ -187,11 +188,16 @@ func (f field) matches(v any) bool {
 
 // proposable reports whether a request can name this action type. The review loop's nested
 // statement has its own check instead of a flat field list.
-func (a Action) proposable() bool { return paramsSchemas[a] != nil || a == ReviewLoop }
+func (a Action) proposable() bool {
+	return paramsSchemas[a] != nil || a == ReviewLoop || a == CommandPermit
+}
 
 func (a Action) ParamsSchema() Object {
 	if a == ReviewLoop {
 		return reviewLoopParamsSchema()
+	}
+	if a == CommandPermit {
+		return commandParamsSchema()
 	}
 	fields := paramsSchemas[a]
 	if fields == nil {
@@ -265,6 +271,9 @@ func (a Action) CheckParams(o Object) error {
 	if a == ReviewLoop {
 		return checkReviewLoopRequest(o)
 	}
+	if a == CommandPermit {
+		return checkPermitParams(o)
+	}
 	if err := validate(o, "/params", paramsSchemas[a]); err != nil {
 		return err
 	}
@@ -334,9 +343,10 @@ type Request struct {
 // WindowEligible reports whether this proposal can join a window opening or use standing dispatch.
 func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.ApprovalRequired }
 
-// BatchEligible reports whether this proposal can share an ordinary batch assertion.
+// BatchEligible reports whether this proposal can share an ordinary batch assertion. Command permits
+// share a batch only with each other: they are approved without the write vault (DEC-111).
 func (r Request) BatchEligible() bool {
-	return !r.ApprovalRequired && !r.WhenReady() && (r.Type == Merge || r.Type == Post)
+	return !r.ApprovalRequired && !r.WhenReady() && (r.Type == Merge || r.Type == Post || r.Type == CommandPermit)
 }
 
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.
@@ -626,6 +636,10 @@ func freezeSnapshot(p Proposal, b Binding, selectedModel string, evidence MergeE
 	case GmailSend:
 		if !p.Gmail.valid(p.Request, replayGmail) || b.Account != p.Gmail.Account || b.Origin != GmailOrigin || !maps.Equal(b.Destination, p.Gmail.Destination(f.Params)) {
 			return Frozen{}, Invalid("/destination")
+		}
+	case CommandPermit:
+		if b.Destination["program"] != f.Params["program"] {
+			return Frozen{}, Invalid("/destination/program")
 		}
 	case Rules:
 		if b.Destination["base"] != f.Params["base"] {

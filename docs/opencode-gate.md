@@ -29,12 +29,35 @@ Before OpenCode runs a shell tool call, it calls the plugin's permission `evalua
 5. **Fails closed.** If Beacon refuses or cannot take the request, the call is refused with a message telling
    the agent not to try another way.
 
-Until `command.permit` is built (phase 18, slice 2), Beacon refuses the proposal as an unknown type, so a caught
-command without a rule is refused.
+The proposal carries the parsed command, the tool input as written (up to 32,000 characters) and the folder,
+with the OpenCode session as `agent.session`. See [answering a permit](#answering-a-permit).
 
 The plugin also refuses any tool call, of any kind, whose input names its own directory, Beacon's state
 directory, `act.sock`, `command-rules.json` or `command-matches.jsonl`. When OpenCode exits, it withdraws the
 proposals it was waiting on.
+
+## Answering a permit
+
+A `command.permit` is a local action (DEC-111). It performs nothing outside Beacon and releases no credential:
+executed means the person allowed the gate to run that one command in the session holding it.
+
+- **Needs you** shows "Allow a command · gh pr merge" with the arguments, options and folder on one line. The
+  review shows the program and subcommand, then one line per argument and option (a flag shows as `(on)`), the
+  folder, and the command as written, all escaped as untrusted text. An embedded command shows the code it runs.
+- **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
+  presence assertion: no PRF and no write vault, as for question answers. Up to ten permits can share one
+  assertion, but a permit never shares a batch with another type, which needs the vault. Permits are never
+  covered by approve-all and never start by standing dispatch. A click under an open window and "Allow commands
+  like this" come in phase 18 slice 3.
+- **Decline** works as for any proposal, with an optional note. `beacon act get` and `beacon act wait` return the
+  note on a declined permit, and the gate passes it to the agent.
+- A permit from a run Beacon started belongs to that run, like its other proposals.
+- If the service restarts while a permit is starting, it is recorded as failed (`restart_before_dispatch`), and
+  the gate proposes it again. An approved permit that had not started expires at restart as other approvals do,
+  and the gate proposes it again too.
+- Permits are local only: Beacon never sends their records to Signal, and `signal_record_actions` cannot opt them
+  in. They are left out of `beacon act types` and `beacon_act_types`, and `beacon_act_propose` refuses the type:
+  only the gate proposes permits.
 
 ## Install
 

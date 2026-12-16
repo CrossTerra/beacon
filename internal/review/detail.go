@@ -35,6 +35,7 @@ type detail struct {
 	FromList                     bool
 	Loop                         *loopStatement
 	LoopModels                   []loopModelChoice
+	Command                      *commandView
 }
 
 // WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
@@ -132,6 +133,9 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	}
 	model.Exact, model.Fields = string(b), fields(params)
 	model.SlackPreview = slackDraft(v.Type, params)
+	if v.Type == approval.CommandPermit {
+		model.Command = commandDisplay(params)
+	}
 	return model, nil
 }
 
@@ -166,6 +170,8 @@ func actionName(a approval.Action) string {
 		return "Run a review loop"
 	case approval.Rules:
 		return "Change what Beacon sends"
+	case approval.CommandPermit:
+		return "Allow a command"
 	default:
 		return "Proposal"
 	}

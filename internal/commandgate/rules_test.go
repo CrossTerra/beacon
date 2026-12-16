@@ -18,7 +18,7 @@ func parsed(t *testing.T, body string) Command {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := ParseCommand(o["c"])
+	c, err := approval.ParseCommand(o["c"])
 	if err != nil {
 		t.Fatalf("ParseCommand(%s): %v", body, err)
 	}
@@ -26,7 +26,7 @@ func parsed(t *testing.T, body string) Command {
 }
 
 func TestParseCommandRefusesBadShapes(t *testing.T) {
-	long := strings.Repeat("x", maxValue+1)
+	long := strings.Repeat("x", 4_001)
 	for _, body := range []string{
 		`[]`,
 		`{"program":"gh","subcommand":[],"options":[],"arguments":[],"extra":1}`,
@@ -44,7 +44,7 @@ func TestParseCommandRefusesBadShapes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ParseCommand(o["c"]); err == nil {
+		if _, err := approval.ParseCommand(o["c"]); err == nil {
 			t.Errorf("ParseCommand(%s) accepted", body)
 		}
 	}

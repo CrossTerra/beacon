@@ -23,7 +23,8 @@ types and Beacon wording, not proposal contents.
 Open the review link, or run `beacon open` to print a one-time session link. The homepage lists pending requests
 under **Needs you**, followed by **Incoming**, a feed of requests and their outcomes. Open a request for review
 or details. A session can read, decline and stop runs; it cannot approve. Resolve the selected proposal to
-freeze the exact action. Approve requires a fresh passkey assertion binding the approved hash, with user
+freeze the exact action. A [command permit](opencode-gate.md#answering-a-permit) takes a fresh, user-verified
+passkey assertion over its hash without PRF; it opens no vault. Any other approval requires a fresh passkey assertion binding the approved hash, with user
 verification and PRF to open the write vault. In ordinary review, GitHub merges and Slack posts can share a batch
 assertion (up to 10 explicitly selected actions); a run cannot join that batch. A passkey-approved macOS
 [approve-all window](go-approvals.md#approval-windows) can cover eligible writes and runs without per-request review.

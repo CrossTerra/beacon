@@ -295,7 +295,7 @@ func TestApprovalStoresANonZeroSignCount(t *testing.T) {
 	expectStatus(t, w, http.StatusConflict)
 }
 
-type ceremonyOpts struct{ Challenge, Nonce string }
+type ceremonyOpts struct{ Challenge, Nonce, Kind, Salt string }
 
 func ceremonyOptions(t *testing.T, page string) ceremonyOpts {
 	t.Helper()

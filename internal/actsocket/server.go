@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/prgates"
 )
 
@@ -82,7 +81,7 @@ type Options struct {
 	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// CheckCommand matches a command the OpenCode gate parsed against the person's command rules and
 	// returns the matching rule's ID, or "" (DEC-111). Nil answers unavailable.
-	CheckCommand func(commandgate.Command) (string, error)
+	CheckCommand func(approval.Command) (string, error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
 	// Proposed signals after a successful append. The callback must not block or take the proposal lock.
@@ -471,7 +470,8 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		}
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
-			if o["op"] == "action-types" && supervisedPrivateAction(peer, a) {
+			// Only the OpenCode gate proposes command permits; assistants are not offered the type.
+			if a == approval.CommandPermit || o["op"] == "action-types" && supervisedPrivateAction(peer, a) {
 				continue
 			}
 			params := a.ParamsSchema()
@@ -528,8 +528,8 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		if approval.CheckKeys(o, "", "op", "command") != nil {
 			return invalid("")
 		}
-		c, err := commandgate.ParseCommand(o["command"])
-		var bad commandgate.Invalid
+		c, err := approval.ParseCommand(o["command"])
+		var bad approval.Invalid
 		if errors.As(err, &bad) {
 			return invalid("/command" + string(bad))
 		}
@@ -893,6 +893,11 @@ func actionStatus(p approval.View) approval.Object {
 	case approval.ReviewLoop:
 		if p.LoopState != nil {
 			out["loop"] = loopStatus(p)
+		}
+	case approval.CommandPermit:
+		// The person's decline note goes back to the gate, which shows it to the agent (DEC-111).
+		if p.Status == "declined" && p.DeclineNote != "" {
+			out["note"] = p.DeclineNote
 		}
 	}
 	return out

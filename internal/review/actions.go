@@ -293,8 +293,8 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	item, key := s.openAssertion(w, r, saveSettings)
-	if key == nil {
+	item, key, ok := s.openAssertion(w, r, saveSettings)
+	if !ok {
 		return
 	}
 	defer item.close()

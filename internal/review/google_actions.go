@@ -314,8 +314,8 @@ func (s *Site) saveGoogle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.googleOps.Unlock()
-	h, key := s.openAssertion(w, r, saveGoogle)
-	if key == nil {
+	h, key, ok := s.openAssertion(w, r, saveGoogle)
+	if !ok {
 		return
 	}
 	defer clear(key)

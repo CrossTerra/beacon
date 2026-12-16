@@ -93,11 +93,11 @@ export function createGate({ run = cli(), cwd = () => process.env.PWD || process
               const note = typeof entry.note === "string" && entry.note ? `: ${entry.note}` : "."
               return { allow: false, message: `The person declined this command${note}` }
             }
-            case "expired":
-              break // proposed again below, so an unanswered request waits indefinitely
+            case "expired": // unanswered for 24 hours: proposed again, so a request waits indefinitely
+            case "failed": // a Beacon restart caught it before it was recorded: ask again
+              break
             case "withdrawn":
-            case "failed":
-              return { allow: false, message: `The approval request for this command ended as ${entry.status}, so it did not run. ${NOT_RUN}` }
+              return { allow: false, message: `The approval request for this command was withdrawn, so it did not run. ${NOT_RUN}` }
             default:
               continue // still pending, or a wait that timed out
           }

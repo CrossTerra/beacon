@@ -100,6 +100,8 @@ type View struct {
 	LoopState    *LoopState        `json:"-"`
 	LoopChildren []LoopChildStatus `json:"-"`
 	LoopGrant    int64             `json:"-"` // a loop child: the loop grant it was approved under
+	// DeclineNote is the person's note on a declined command permit, returned to the gate (DEC-111).
+	DeclineNote string `json:"-"`
 }
 
 type proposalState struct {
@@ -304,8 +306,12 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 		}
 		if e.Kind == "approved" && len(e.BatchChallenge) > 0 {
 			s := j.states[e.ID]
-			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && !s.BeaconResume ||
+			if len(batch) >= 10 || len(batch) > 0 && batch[0].WindowPart || s == nil || s.Type != Merge && s.Type != Post && s.Type != CommandPermit && !s.BeaconResume ||
 				s.LoopRun != "" || s.Loop != "" {
+				return ErrCorrupt
+			}
+			// Command permits share a batch only with each other (DEC-111).
+			if len(batch) > 0 && (j.states[batch[0].ID].Type == CommandPermit) != (s.Type == CommandPermit) {
 				return ErrCorrupt
 			}
 			if len(batch) == 0 {
@@ -362,7 +368,8 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 				return err
 			}
 		case "started":
-			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() {
+			// A permit's handler writes nothing outside Beacon; after a restart it simply did not finish.
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() || s.Type == CommandPermit {
 				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
 				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
 					return err
@@ -710,7 +717,7 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 		p.LoopRecords = slices.Contains(j.signalRecordActions, ReviewLoop)
 	}
 	p.LoopRun = j.proposingLoop(p.Peer)
-	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
+	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type == CommandPermit || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
 	}
@@ -926,7 +933,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 	seen := map[string]bool{}
 	checkouts := map[string]bool{}
 	frames := make([]frame, 0, len(items))
-	resumes := 0
+	resumes, permits := 0, 0
 	for _, f := range items {
 		if seen[f.ID] {
 			return nil, ErrTransition
@@ -949,7 +956,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if p.Loop != "" {
 			return nil, ErrTransition // a loop child is approved only through its loop (DEC-100)
 		}
-		if window && !p.WindowEligible() || (p.Type == Rules || p.WhenReady()) && len(credentialID) == 0 ||
+		if window && !p.WindowEligible() || (p.Type == Rules || p.Type == CommandPermit || p.WhenReady()) && len(credentialID) == 0 ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) ||
 			p.Type == HubSpotDraft && (!s.hubSpotReserved || len(credentialID) == 0 || len(items) != 1 || len(batchChallenge) != 0) {
 			return nil, ErrTransition
@@ -983,6 +990,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if p.BeaconResume {
 			resumes++
 		}
+		if p.Type == CommandPermit {
+			permits++
+		}
 		selected := ""
 		if p.Type == Run && !window {
 			selected = text(f.Params, "model")
@@ -1007,8 +1017,9 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		}
 		frames = append(frames, part)
 	}
-	// Runs Beacon proposed after a restart share a batch only with each other (DEC-89).
-	if resumes != 0 && resumes != len(items) {
+	// Runs Beacon proposed after a restart share a batch only with each other (DEC-89), and so do
+	// command permits, which are approved without the write vault (DEC-111).
+	if resumes != 0 && resumes != len(items) || permits != 0 && permits != len(items) {
 		return nil, ErrTransition
 	}
 	return frames, nil
@@ -1441,9 +1452,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {
 			return false
 		}
+		if e.Proposal.Type == CommandPermit && (!e.Proposal.SignalLocalOnly || e.Proposal.loopLinked()) {
+			return false
+		}
 		if e.Proposal.loopLinked() && e.Proposal.SignalLocalOnly == e.Proposal.LoopRecords ||
 			!e.Proposal.loopLinked() && e.Proposal.LoopRecords ||
-			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && e.Proposal.Type != CommandPermit && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
@@ -1496,6 +1510,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false // a child starts only under its live loop grant, before the loop's deadline
 		}
 		s.Status = e.Kind
+		if e.Kind == "declined" && s.Type == CommandPermit {
+			s.DeclineNote = e.Note
+		}
 		if s.Type == ReviewLoop {
 			switch e.Kind {
 			case "approved":
@@ -1645,7 +1662,8 @@ func foldTransition(s *proposalState, e frame) bool {
 	switch e.Kind {
 	case "approved":
 		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
-			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) {
+			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) ||
+			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) {
 			return false
 		}
 		if s.WhenReady() && !validateMergeApproval(s, e) {

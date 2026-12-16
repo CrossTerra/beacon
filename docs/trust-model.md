@@ -40,7 +40,9 @@ covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all,
 Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
 [resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
-Applying a rules proposal or confirming a playbook claim always needs its own assertion.
+Applying a rules proposal or confirming a playbook claim always needs its own assertion. A
+[command permit](opencode-gate.md#answering-a-permit) needs a presence assertion over its hash, alone or in a batch of
+permits only; it is never covered by approve-all.
 
 A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
 recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
@@ -142,6 +144,12 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   `command-rules.json`, creating it once with read-only [seed rules](../internal/commandgate/rules.go); no socket
   operation, MCP tool or Signal reply adds or changes a rule. A file the service cannot read or parse never
   matches ([`Store.Check`](../internal/commandgate/rules.go)).
+- **Command permits.** A [`command.permit`](opencode-gate.md#answering-a-permit) lets the gate run one held command.
+  Its [handler](../internal/actionexec/command_permit.go) writes nothing outside the journal and takes no key:
+  review asks for a presence assertion with user verification, without PRF, and the
+  [dispatcher](../internal/approvalserve/dispatch.go) accepts an approval without a vault key only when every item
+  is a permit, and refuses a permit with one. Permits batch only with each other, in review, the dispatcher and
+  the journal, including on replay. They are never window-eligible and never sent to Signal.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,

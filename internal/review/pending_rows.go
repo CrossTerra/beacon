@@ -147,6 +147,8 @@ func actionRow(v approval.View, item approval.IncomingItem, at time.Time) pendin
 	case approval.Rules:
 		row.Title = "Change your rules"
 		row.Meta = "Changes and any widening checked at review"
+	case approval.CommandPermit:
+		row.Title, row.Meta = commandSummary(v.Params)
 	}
 	if item.Agent != "" {
 		row.Meta = joinSummary(row.Meta, "requested by "+item.Agent+" (claimed)")

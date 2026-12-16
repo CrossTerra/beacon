@@ -321,6 +321,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var runModels []string
 	var runContinue bool
 	var runWorktreeAllowed func(approval.Object) bool
+	// Approve-all is offered only when a provider action or run could use it; permits never do.
+	windowHandlers := len(handlers) != 0 || runs != nil
+	if permits, err := actionexec.NewCommandPermitHandler(opts.Now); err == nil {
+		handlers[approval.CommandPermit] = permits
+	}
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
@@ -398,6 +403,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if loops != nil {
 		enabled = append(enabled, approval.ReviewLoop)
 	}
+	if handlers[approval.CommandPermit] != nil {
+		enabled = append(enabled, approval.CommandPermit)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -462,7 +470,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	defer socket.Close()
-	if len(handlers) == 0 {
+	if !windowHandlers && loops == nil {
 		controls.ApproveWindow = nil
 	} else if !socket.WindowsAvailable() {
 		controls.ApproveWindow = nil

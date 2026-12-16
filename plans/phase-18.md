@@ -1,6 +1,7 @@
 # Phase 18 — Command permits for the OpenCode gate
 
-Status: slice 1 built (the plugin, command rules and `command-check`). Slices 2 and 3 planned. DEC-111. Depends on
+Status: slices 1 and 2 built (the plugin, command rules, `command-check`, and `command.permit` approved with a
+presence assertion). Slice 3 planned. DEC-111. Depends on
 the approval service, approve-all windows (DEC-47, DEC-51), the question-answer passkey ceremony (DEC-69) and
 `beacon act wait --until ended` (DEC-110). The durable description is [the OpenCode gate](../docs/opencode-gate.md).
 
@@ -9,7 +10,7 @@ the approval service, approve-all windows (DEC-47, DEC-51), the question-answer 
 | Slice | Scope | Status |
 | --- | --- | --- |
 | 1 | The plugin in this repository with its corpus as a CI gate (scope 6), command rules with seeds (scope 4, without review-made rules), `command-check` (scope 5). A caught command without a rule is refused, because Beacon does not yet take `command.permit`. | built |
-| 2 | `command.permit` intake, review display and passkey approval without PRF, individually and in batches (scope 1 to 3, without the window click). | planned |
+| 2 | `command.permit` intake, review display and passkey approval without PRF, individually and in batches (scope 1 to 3, without the window click). | built |
 | 3 | The window click, "Allow commands like this" saving a rule with a passkey, and **Settings** listing and removing rules (scope 3 and 4). | planned |
 
 ## Goal
@@ -52,7 +53,8 @@ agent tool call ──► gate plugin (parse) ──► beacon act command-check
    - `embedded`: present when an interpreter runs code that names a caught program (`python3 -c`, `node -e`,
      `osascript`), with the code as `arguments`;
    - `as_written`: the full tool input, at most 32,000 characters;
-   - `cwd`, the OpenCode `session` ID and the requester's display label.
+   - `cwd`. The OpenCode session ID travels as `agent.session` and the requester's label as `agent.name`, as for
+     any proposal.
 
    Its handler has no provider and no credentials. Executed means permitted, not that the command ran or
    succeeded. The type is omitted from MCP discovery: agents do not propose permits, the plugin does.
@@ -117,7 +119,8 @@ agent tool call ──► gate plugin (parse) ──► beacon act command-check
      24-hour waits, retrying every ten seconds while Beacon is unavailable;
    - `executed` allows the call. `declined` denies it with the person's note. `withdrawn` or a refusal denies it
      with Beacon's fixed reason;
-   - an `expired` proposal (24 hours, `approval.Lifetime`) is proposed again, so an unanswered request waits
+   - an `expired` proposal (24 hours, `approval.Lifetime`), or one `failed` by a service restart before it was
+     recorded, is proposed again, so an unanswered request waits
      indefinitely;
    - Beacon unavailable, the type disabled or the pending limit reached: deny with a message saying so. It fails
      closed;
