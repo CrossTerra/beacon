@@ -5,9 +5,9 @@ pull request creation (DEC-76), review loops (DEC-100 to DEC-109) and when-ready
 
 ## Goal
 
-The person approves a piece of work once. That one passkey covers its coder run, the pull request from its
-branch, a review loop on that pull request and the merge once the loop approves a head, within a budget and a
-deadline. Nothing outside that one repository, branch and pull request is covered.
+The person approves a piece of work once. That one passkey covers its coder run, pushing its branch and opening
+its pull request (gated commands), a review loop on that pull request, and the merge once the loop approves a
+head, within a budget and a deadline. Nothing outside that one repository, branch and pull request is covered.
 
 ## Why
 
@@ -29,7 +29,7 @@ statement names:
 | `checkout`, `worktree` | Where the coder runs (DEC-59) |
 | `repo`, `base`, `branch` | The repository, the base branch, and the new branch the coder pushes |
 | `brief`, `model` | The coder run's exact prompt and model |
-| `steps` | Which follow-up steps the grant covers: any of `pr`, `review_loop`, `merge` |
+| `steps` | Which follow-up steps the grant covers: any of `push`, `pr`, `review_loop`, `merge` |
 | `review` | The review loop's builder and reviewer models, caps and limits, as an `agent.review_loop` statement would name them |
 | `merge_method` | The when-ready merge's method |
 | `budget_usd`, `deadline` | The spending cap across every run under the grant, and an end time at most 24 hours away |
@@ -40,40 +40,48 @@ the budget and the deadline.
 ## Scope
 
 1. **Approval (DEC-116).** One individual passkey assertion with PRF approves the statement and starts the
-   coder run. It never joins a batch, window or standing dispatch. If `pr` or `merge` is in `steps`, the
-   assertion unseals the GitHub write credential, held in page-locked memory as when-ready merges hold it, used
-   only for this grant's steps, and erased when the grant ends.
-2. **Children are bound to the grant (DEC-117).** A proposal carries `params.grant` naming the grant. Intake
+   coder run. It never joins a batch, window or standing dispatch. If `merge` is in `steps`, the assertion unseals
+   the GitHub write credential, held in page-locked memory as when-ready merges hold it, used only for this
+   grant's merge, and erased when the grant ends.
+2. **Gated commands become temporary rules (DEC-117).** Pushing the branch and opening the pull request are
+   ordinary commands through the gate (16 Dec 2026: the list of Beacon actions is frozen; `gh pr create` is not a
+   Beacon action under a grant). While the grant is live, Beacon adds command rules bound to it, matched only for
+   the grant's own runs:
+   - `push`: `git push` with arguments pinned to the grant's remote and `branch`, no `--force`;
+   - `pr`: `gh pr create` with `--repo`, `--head` and `--base` pinned, any title and body.
+
+   This needs rules that can pin positional arguments, which phase 18's rules do not (they ignore arguments), and
+   rules scoped to a run. Grant rules are removed when the grant ends.
+3. **Beacon steps are bound to the grant (DEC-117).** A proposal carries `params.grant` naming the grant. Intake
    accepts it only if it matches the statement exactly, whoever proposes it:
    - `agent.run` continuations of the grant's coder run, in the same checkout and worktree;
-   - `github.pr.create` with head `branch` and base `base` in `repo`, from the pinned head the run pushed;
    - `agent.review_loop` on the pull request from `branch`, with the statement's review fields;
    - a when-ready `github.merge` of that pull request, pinned to a head the grant's review loop approved, with
      `merge_method`.
 
-   Matching children are approved by the grant while it is live, with the same journal mark pattern as loop
-   children (DEC-100). They never join batches, windows or standing dispatch. Anything that does not match is an
-   ordinary proposal and asks.
-3. **Budget and deadline.** Spending reported by every run under the grant (`step_finish` cost, as runs report
+   Matching steps are approved by the grant while it is live, with the same journal mark pattern as loop children
+   (DEC-100). They never join batches, windows or standing dispatch. Anything that does not match is an ordinary
+   proposal or a held command, and asks.
+4. **Budget and deadline.** Spending reported by every run under the grant (`step_finish` cost, as runs report
    it today) counts toward `budget_usd`. At the budget or the deadline the grant stops approving children,
    erases the credential, and records why. Running children finish under their own approvals.
-4. **Restart (DEC-118).** A restart erases the credential and moves a live grant to `needs_reapproval`. One fresh
+5. **Restart (DEC-118).** A restart erases the credential and moves a live grant to `needs_reapproval`. One fresh
    assertion resumes it without extending its budget or deadline, as for review loops (DEC-108).
-5. **The person can end it.** **End grant** on its page (a session; it only removes authority) stops new
+6. **The person can end it.** **End grant** on its page (a session; it only removes authority) stops new
    children and erases the credential.
-6. **Records.** Local only in this phase, like the work loop.
-7. **The work loop uses it (DEC-119).** The work loop proposes `agent.work` for new coding work instead of a
+7. **Records.** Local only in this phase, like the work loop.
+8. **The work loop uses it (DEC-119).** The work loop proposes `agent.work` for new coding work instead of a
    bare `agent.run`, and children under the grant instead of separate approvals.
 
 ## Trust model
 
-- **What the grant delegates.** For up to 24 hours, the coder may push its branch, Beacon may open one pull
-  request from it, run one review loop on it, and merge it at an approved green head. Nothing else in GitHub,
-  and nothing in other repositories, branches or pull requests.
-- **Credential custody** is the largest change: the GitHub write token stays unsealed for the grant's life. It is
-  bound to the statement's repository and pull request by Beacon's checks before each write (the same final
-  checks merges and PR creation use), held in locked memory, never written to disk or sent, erased at the end,
-  on restart, or when the person ends the grant.
+- **What the grant delegates.** For up to 24 hours, the grant's runs may push its branch and open one pull request
+  from it, and Beacon may run one review loop on it and merge it at an approved green head. Nothing else in
+  GitHub, and nothing in other repositories, branches or pull requests.
+- **Credential custody** is the largest change: for a grant with `merge`, the GitHub write token stays unsealed for
+  the grant's life. It is bound to the statement's repository and pull request by Beacon's checks before the
+  write (the same final checks merges use), held in locked memory, never written to disk or sent, erased at the
+  end, on restart, or when the person ends the grant.
 - **Steering.** A child can be steered by text it reads, but only within the statement: a different branch,
   repository, pull request, base or method is an ordinary proposal and asks.
 
@@ -85,12 +93,14 @@ the budget and the deadline.
 
 ## Tests
 
-- Intake: every child kind, matched and mismatched by repository, base, branch, pull request, head, method and
+- Intake: every Beacon step, matched and mismatched by repository, base, branch, pull request, head, method and
   models.
+- Grant rules: `git push` to the grant's branch allowed, to any other branch or with `--force` held; `gh pr create`
+  with the pinned repository, head and base allowed, any other held; nothing allowed for another run or after the
+  grant ends.
 - Approval: one assertion approves and starts the coder run; children are approved by the grant only while it is
   live; budget and deadline stop it; restart moves it to `needs_reapproval` and erases the credential.
-- Credential: used only for this grant's pull request creation and merge; refused for any other target; erased at
-  each end.
+- Credential: used only for this grant's merge; refused for any other target; erased at each end.
 - Replay: the grant, its children and their marks survive a restart without authority.
 
 ## Exit gate
