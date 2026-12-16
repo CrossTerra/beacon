@@ -2,9 +2,9 @@
 
 Status: slices 1 to 3 built (settings, the Beacon-built environment for the loop and every run, starting with a
 passkey, the session and its fixed instructions, the transcript, the Work loop page, stop; messages with a passkey,
-DEC-113; wake-ups, DEC-115; supervised runs' proposals out of batches, DEC-114). Slice 4, injecting the person's
+DEC-113; wake-ups, DEC-115; supervised runs' proposals out of batches, DEC-114; the loop may propose review loops, DEC-120). Slice 4, injecting the person's
 instructions and the released playbook (scope 4), planned.
-DEC-112 to DEC-115. Depends on phase 18 (the OpenCode gate), agent runs and
+DEC-112 to DEC-115, DEC-120. Depends on phase 18 (the OpenCode gate), agent runs and
 supervision (DEC-59, DEC-77), the session playbook (DEC-75) and question-answer presence assertions (DEC-69).
 
 ## Goal
@@ -94,7 +94,11 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
    whatever `approval_required` says. The proposal's recorded peer is the evidence; no new mark is needed. Command
    permits still batch with each other.
 
-9. **Docs.** A new `docs/work-loop.md`; the trust model (what the loop can do, the message and start
+9. **The loop proposes review loops (DEC-120).** DEC-100 refuses review loops from supervised runs; the work
+   loop is one, and taking pull requests to green is its main job. Beacon journals the loop's job ID before the job
+   runs, and accepts a review loop from that job only. Each loop still needs its own assertion.
+
+10. **Docs.** A new `docs/work-loop.md`; the trust model (what the loop can do, the message and start
    assertions, what reaches it); go-approvals (the action, the page, the challenge kinds); supervision (the job);
    configuration (`work_loop`); the gate's install section.
 

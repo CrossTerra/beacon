@@ -119,3 +119,41 @@ func (j *Journal) foldWorkLoopMessage(e frame) bool {
 	}
 	return e.Note == "" && (e.Reason == "delivered" || e.Reason == "not_delivered")
 }
+
+const workLoopJobKind = "work_loop_job"
+
+// RecordWorkLoopJob records the supervisor job an approved work loop runs as, before the job can start, so
+// proposals from that job may include review loops (DEC-120). It carries only the two IDs.
+func (j *Journal) RecordWorkLoopJob(proposal, job string, at time.Time) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.healthy() || j.isStopping() {
+		return ErrTransition
+	}
+	f := frame{Kind: workLoopJobKind, At: at.UnixMilli(), Reason: proposal, Note: job}
+	if !j.workLoopJobValid(f) {
+		return ErrTransition
+	}
+	return j.commit(f)
+}
+
+func (j *Journal) workLoopJobValid(e frame) bool {
+	s := j.states[e.Reason]
+	return e.Seq == 0 && e.ID == "" && e.Nonce == "" && ValidID(e.Note, "run") && j.workLoopJobs[e.Note] == "" &&
+		s != nil && s.Type == WorkLoop && s.Status == "started"
+}
+
+func (j *Journal) foldWorkLoopJob(e frame) bool {
+	if !j.workLoopJobValid(e) {
+		return false
+	}
+	j.workLoopJobs[e.Note] = e.Reason
+	return true
+}
+
+// IsWorkLoopJob reports whether a supervisor job is a work loop's.
+func (j *Journal) IsWorkLoopJob(job string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return job != "" && j.workLoopJobs[job] != ""
+}

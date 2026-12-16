@@ -225,6 +225,12 @@ func (h *WorkLoopHandler) Run(ctx context.Context, j *approval.Journal, v approv
 		loop.close()
 		return result("launch_failed")
 	}
+	// Record the job before it can run, so its review loop proposals are recognised (DEC-120).
+	if err := j.RecordWorkLoopJob(v.ID, loop.job, h.now()); err != nil {
+		_ = r.Stop()
+		loop.close()
+		return result("launch_failed")
+	}
 	if err := r.Release(); err != nil {
 		loop.close()
 		if errors.Is(err, supervisor.ErrCheckoutChanged) {

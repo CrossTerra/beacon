@@ -925,7 +925,8 @@ when-ready `github.merge` you approve separately ([merges](#merges)).
 The service accepts loops when it has [agent runs](#agent-runs-and-checkouts) with a checkout that has a worktree
 root, the GitHub action provider, and a paired Signal whose playbook has released `builder-limits` and
 `review-limits`. Then `beacon act types` and `beacon_act_types` list `agent.review_loop`; otherwise the socket answers
-a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`.
+a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`,
+except from the [work loop's](work-loop.md) job (DEC-120).
 
 ### Start a loop
 
@@ -1035,7 +1036,7 @@ two worktrees, and the listed GitHub writes, until the deadline), and that with 
 head and a merge needs its own approval. One passkey assertion approves exactly that statement.
 
 A loop is never approved any other way: it cannot join a batch, an approve-all opening or renewal sheet or
-standing dispatch, and a supervised run cannot propose one. The approval covers nothing a loop's runs propose.
+standing dispatch, and no supervised run but the work loop's job can propose one (DEC-120). The approval covers nothing a loop's runs propose.
 Beacon marks every proposal made by one of a loop's runs in its journal when it records it, and checks the mark
 again on replay. A marked proposal needs its own approval: it cannot join a batch, an opening or renewal sheet or
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
@@ -1301,8 +1302,8 @@ started, reports a merge that has started rather than undoing it, and releases t
 review named another head than the one it was pinned to), `gate_reasons` (the latest gate reasons at the gates),
 `waiting`, and once it ended its `outcome`,
 `stop_reason` (with `error` for `run_failed`) or merge `native`, and `children`, each `{type, proposal_id, status,
-runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it, and a
-supervised run cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither
+runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it,
+including the work loop's job for loops it proposed, and other supervised runs cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither
 copies report text, prompts, templates, limits or paths.
 
 ### Loop records

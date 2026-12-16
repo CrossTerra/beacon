@@ -471,7 +471,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		out := make([]approval.Object, 0, len(s.opts.Enabled))
 		for _, a := range s.opts.Enabled {
 			// Only the OpenCode gate proposes command permits; assistants are not offered the type.
-			if a == approval.CommandPermit || o["op"] == "action-types" && supervisedPrivateAction(peer, a) {
+			if a == approval.CommandPermit || o["op"] == "action-types" && s.supervisedPrivateAction(peer, a) {
 				continue
 			}
 			params := a.ParamsSchema()
@@ -659,7 +659,7 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		timing.Actions = 1
 		defer func() { s.logIntake(ctx, timing, r.Type, out, intakeCode) }()
 	}
-	if supervisedPrivateAction(peer, r.Type) {
+	if s.supervisedPrivateAction(peer, r.Type) {
 		return failure("forbidden")
 	}
 	if r.Type == approval.ReviewLoop && s.opts.CheckReviewLoop == nil {
@@ -865,8 +865,16 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 	return p, change, err
 }
 
-func supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
-	return peer.RunID != "" && (a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft || a == approval.ReviewLoop)
+// supervisedPrivateAction is an action a supervised run cannot propose or read. The work loop's job may
+// propose review loops (DEC-120); no other run may (DEC-100).
+func (s *Server) supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
+	if peer.RunID == "" {
+		return false
+	}
+	if a == approval.ReviewLoop {
+		return !s.journal.IsWorkLoopJob(peer.RunID)
+	}
+	return a == approval.GmailSend || a == approval.Rules || a == approval.HubSpotDraft
 }
 
 // actionStatus projects only lifecycle evidence, not draft parameters, reports or session IDs.
@@ -1187,7 +1195,7 @@ func (s *Server) readActionStatus(id string, peer approval.PeerLabel) (actionSta
 	if err == nil && r.p.Peer.RunID != peer.RunID {
 		err = approval.ErrNotFound
 	}
-	if err == nil && supervisedPrivateAction(peer, r.p.Type) {
+	if err == nil && s.supervisedPrivateAction(peer, r.p.Type) {
 		err = approval.Refusal{Code: "forbidden"}
 	}
 	return r, change, err
@@ -1207,7 +1215,7 @@ func (s *Server) readActionStatuses(ids []string, peer approval.PeerLabel) ([]ac
 		if err == nil && e.View.Peer.RunID != peer.RunID {
 			err = approval.ErrNotFound
 		}
-		if err == nil && supervisedPrivateAction(peer, e.View.Type) {
+		if err == nil && s.supervisedPrivateAction(peer, e.View.Type) {
 			err = approval.Refusal{Code: "forbidden"}
 		}
 		out[i] = actionStatusEntry{actionStatusRead{p: e.View, window: window, passkey: e.Passkey}, err}

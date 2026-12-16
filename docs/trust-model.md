@@ -22,7 +22,8 @@ statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and i
 approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
 until its deadline. It runs only on an existing pull request: a loop never opens one, and a statement with
 `create` is refused with `pr_required`. It needs one individual passkey assertion and never joins a batch, an
-approve-all sheet or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay
+approve-all sheet or standing dispatch; no supervised run but the [work loop's](work-loop.md) job can propose one
+(DEC-120), and proposals from a loop's runs stay
 individual. The service runs loops when it has agent runs, supervision, GitHub actions and the paired playbook.
 A loop prepares its worktrees, launches its build, runs fresh reviews, fix rounds and gate rounds, and reads its
 gates with the GitHub read token; it makes no GitHub write

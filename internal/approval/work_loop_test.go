@@ -86,3 +86,44 @@ func TestWorkLoopMessagesAreJournaledAndReplayed(t *testing.T) {
 	must(t, err)
 	must(t, j.Close())
 }
+
+func TestWorkLoopJobMayProposeReviewLoops(t *testing.T) {
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	dir := scratch(t)
+	j, err := OpenJournal(dir, at, "")
+	must(t, err)
+	t.Cleanup(func() { _ = j.Close() })
+	p, err := j.AddWorkLoop(Object{"checkout": "playbook", "model": "anthropic/claude-x"}, at)
+	must(t, err)
+	const job, other = "run_01m6a6ft00e81840g2081040g3", "run_01m6a6ft00e81840g2081040g4"
+	if !errors.Is(j.RecordWorkLoopJob(p.ID, job, at), ErrTransition) {
+		t.Fatal("recorded a job for a work loop that has not started")
+	}
+	f, err := Freeze(p, Binding{Account: "darwin:user:fixture", Destination: Object{"checkout_id": "vol:1/inode:2", "branch": "main"}}, "")
+	must(t, err)
+	must(t, j.ApproveAll([]Frozen{f}, []byte{1}, nil, at))
+	_, err = j.StartAsserted(p.ID, at)
+	must(t, err)
+	must(t, j.RecordWorkLoopJob(p.ID, job, at))
+	if !errors.Is(j.RecordWorkLoopJob(p.ID, job, at), ErrTransition) {
+		t.Fatal("recorded the same job twice")
+	}
+	if !j.IsWorkLoopJob(job) || j.IsWorkLoopJob(other) || j.IsWorkLoopJob("") {
+		t.Fatal("IsWorkLoopJob")
+	}
+	loop := loopRequest()
+	fromLoop, err := j.Add(loop, PeerLabel{RunID: job}, at)
+	must(t, err)
+	if _, err := j.Add(loop, PeerLabel{RunID: other}, at); err == nil {
+		t.Fatal("another supervised run proposed a review loop")
+	}
+	must(t, j.Close())
+	j, err = OpenJournal(dir, at.Add(time.Minute), "")
+	must(t, err)
+	if !j.IsWorkLoopJob(job) {
+		t.Fatal("the job was not replayed")
+	}
+	if v, _, err := j.Get(fromLoop.ID, at.Add(time.Minute)); err != nil || v.Peer.RunID != job {
+		t.Fatalf("the loop's review loop after replay: %+v %v", v.Peer, err)
+	}
+}

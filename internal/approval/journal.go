@@ -141,8 +141,9 @@ type Journal struct {
 	id                      string
 	states                  map[string]*proposalState
 	runsByID                map[string]*proposalState
-	resumed                 map[string]bool // runner IDs Beacon has already proposed to resume
-	resumeChecked           int             // frame index of the latest resume check at startup
+	workLoopJobs            map[string]string // the work loop's supervisor job ID to its proposal ID (DEC-120)
+	resumed                 map[string]bool   // runner IDs Beacon has already proposed to resume
+	resumeChecked           int               // frame index of the latest resume check at startup
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
@@ -218,7 +219,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		runsByID: make(map[string]*proposalState), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		runsByID: make(map[string]*proposalState), workLoopJobs: make(map[string]string), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
 		activeLoops:      DefaultActiveLoops,
 		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
 		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
@@ -638,9 +639,6 @@ func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement
 	}
 	r.Params = cloneParams(r.Params)
 	if r.Type == ReviewLoop {
-		if peer.RunID != "" {
-			return Proposal{}, Refusal{Code: "forbidden"} // a supervised run cannot propose a loop (DEC-100)
-		}
 		r.Params = NormalizeReviewLoopParams(r.Params, time.UnixMilli(at.UnixMilli()).UTC())
 	}
 	if peer.Window != nil {
@@ -713,7 +711,10 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
 		return Proposal{}, ErrTransition
 	}
-	if p.Type == ReviewLoop && !validLoopProposal(p) {
+	if p.Type == ReviewLoop && p.Peer.RunID != "" && j.workLoopJobs[p.Peer.RunID] == "" {
+		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-120)
+	}
+	if p.Type == ReviewLoop && !j.validLoopProposal(p) {
 		return Proposal{}, ErrTransition
 	}
 	if p.Type == ReviewLoop {
@@ -1410,6 +1411,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Kind == workLoopMessageKind || e.Kind == workLoopMessageResultKind {
 		return j.foldWorkLoopMessage(e)
 	}
+	if e.Kind == workLoopJobKind {
+		return j.foldWorkLoopJob(e)
+	}
 	if e.Kind == "decision_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == "" && decisionAssertionKind(e.Note)
 	}
@@ -1487,7 +1491,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
-		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !validLoopProposal(*e.Proposal) ||
+		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !j.validLoopProposal(*e.Proposal) ||
 			!j.foldLoopChild(e.Proposal) {
 			return false
 		}

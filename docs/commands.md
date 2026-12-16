@@ -757,7 +757,7 @@ Beacon `run_…` ID, not an OpenCode ID. The new proposal supplies its own model
 
 `beacon act types` lists `agent.review_loop` with its parameter schema when the service runs loops: agent runs, the
 GitHub action provider and a paired Signal playbook. Otherwise it does not list it, and `propose` answers a loop with
-`unavailable`. A supervised run's loop proposal is `forbidden`. Intake refuses merge mode `include` with
+`unavailable`. A supervised run's loop proposal is `forbidden`, except from the work loop's job (DEC-120). Intake refuses merge mode `include` with
 `merge_include_unavailable`: use `{"mode":"off"}`, then merge the approved head with an ordinary when-ready
 `github.merge`. Its statement, intake checks, review, engine and gates are described in
 [review loops](go-approvals.md#review-loops), with the steps to [start one](go-approvals.md#start-a-loop). For a
