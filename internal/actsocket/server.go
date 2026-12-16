@@ -655,6 +655,10 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
 			return failure("continue_disabled")
 		}
+		// A continue no later state can make valid is refused before anything is recorded.
+		if err := s.journal.CheckRunContinuation(r.Params); err != nil {
+			return journalError(err)
+		}
 		if _, requested := r.Params["worktree"]; requested && (s.opts.RunWorktreeAllowed == nil || !s.opts.RunWorktreeAllowed(r.Params)) {
 			return failure("worktree_root_unconfigured")
 		}
@@ -850,6 +854,9 @@ func actionStatus(p approval.View) approval.Object {
 	switch p.Type {
 	case approval.Run:
 		out["runner_id"] = p.RunnerID
+		if p.Status == approval.RunRefused && approval.IsFinalRunRefusal(p.TransitionReason) {
+			out["refusal"] = p.TransitionReason
+		}
 		switch p.RunOutcome.Kind { // RunnerState can already be closed; the outcome survives cleanup.
 		case approval.RunnerFinished:
 			out["runner_event"] = "app.runner.finished"
@@ -1194,6 +1201,12 @@ func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
 		out["waiting_on"] = "passkey"
 		if r.p.WindowPreflightCode != "" {
 			out["preflight_code"] = r.p.WindowPreflightCode
+		}
+	} else if w := r.p.CheckoutWait; w != nil {
+		out["waiting_on"] = "checkout"
+		// Name the holding run only to a caller that could already read it: the same owner.
+		if w.HolderRunner != "" && w.HolderOwner == r.p.Peer.RunID {
+			out["checkout_holder"] = w.HolderRunner
 		}
 	}
 	return out

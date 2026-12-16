@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -36,6 +37,8 @@ type RunHandler struct {
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
 	finals   map[string]runFinish // by proposal ID: a loop's own read of its run's outcome
+	released chan struct{}        // signalled after any claim is released, for queued runs
+	releases atomic.Uint64        // counts released claims, so a queue can tell it missed one
 	stopping bool
 	graceful bool // the service's own shutdown began stopping runs while supervision was intact
 	monitors sync.WaitGroup
@@ -73,8 +76,25 @@ func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval
 	return &RunHandler{settings: s, journal: j, dir: filepath.Join(state, "runs"), sup: sup, parent: ctx, now: now,
 		account: osName + ":user:" + u.Username, name: u.Username, localBin: localBin,
 		env:    []string{"HOME=" + u.HomeDir, "USER=" + u.Username, "LOGNAME=" + u.Username, "PATH=" + path, "LANG=C", "TERM=dumb"},
-		claims: make(map[string]*runClaim), finals: make(map[string]runFinish), joined: make(chan struct{}), failed: make(chan error, 1)}, nil
+		claims: make(map[string]*runClaim), finals: make(map[string]runFinish), released: make(chan struct{}, 1),
+		joined: make(chan struct{}), failed: make(chan error, 1)}, nil
 }
+
+// release frees a directory claim and wakes whatever waits for a checkout. Call with mu held.
+func (h *RunHandler) release(id string) {
+	delete(h.claims, id)
+	h.releases.Add(1)
+	select {
+	case h.released <- struct{}{}:
+	default:
+	}
+}
+
+// Released is signalled after a checkout claim is released. Releases counts them, so a caller
+// that saw a checkout busy can tell whether one was released since.
+func (h *RunHandler) Released() <-chan struct{} { return h.released }
+
+func (h *RunHandler) Releases() uint64 { return h.releases.Load() }
 
 // home is the run account's home directory, as its runs get it.
 func (h *RunHandler) home() string {
@@ -156,14 +176,52 @@ func str(o approval.Object, key string) string { s, _ := o[key].(string); return
 
 func (h *RunHandler) ready() bool { return h.parent.Err() == nil && h.sup.Ready() }
 
+// Resolve checks a run for review or approve-all. A checkout in use does not refuse it: the
+// resolution says so, and an approved run waits in the queue until the checkout is free.
 func (h *RunHandler) Resolve(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
-	return h.resolve(ctx, p, "")
+	resolved, err := h.resolveTarget(ctx, p)
+	if err != nil {
+		return resolved, err
+	}
+	if holder, busy := h.holder(str(resolved.Destination, "checkout_id"), ""); busy {
+		resolved.Busy = &approval.CheckoutBusy{Holder: holder}
+		queued := "Checkout in use"
+		if runner := h.journal.RunnerID(holder); runner != "" {
+			queued += " by " + runner
+		}
+		resolved.Facts["Queued"] = queued + ". If you approve, this run is queued and starts when the checkout is free."
+	}
+	return resolved, nil
 }
 
 // resolve checks a run for approval. A directory claim held by owner, and not yet bound to a
 // run, does not make the directory busy: a loop resolves its review child in the reviewer
 // worktree it already holds (DEC-104).
 func (h *RunHandler) resolve(ctx context.Context, p approval.Proposal, owner string) (approval.Resolved, error) {
+	resolved, err := h.resolveTarget(ctx, p)
+	if err != nil {
+		return resolved, err
+	}
+	if holder, busy := h.holder(str(resolved.Destination, "checkout_id"), owner); busy {
+		_ = resolved.Pin.Close()
+		return approval.Resolved{}, approval.CheckoutBusy{Holder: holder}
+	}
+	return resolved, nil
+}
+
+// holder reports the proposal holding a directory claim that makes it busy for owner.
+func (h *RunHandler) holder(id, owner string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.claims[id]
+	if c == nil || owner != "" && c.id == owner && c.run == nil {
+		return "", false
+	}
+	return c.id, true
+}
+
+// resolveTarget makes every check of resolve except whether another run holds the directory.
+func (h *RunHandler) resolveTarget(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
 	if !h.ready() || ctx.Err() != nil {
 		return approval.Resolved{}, refusal("supervisor_not_ready")
 	}
@@ -195,14 +253,6 @@ func (h *RunHandler) resolve(ctx context.Context, p approval.Proposal, owner str
 	if err != nil {
 		_ = pin.Close()
 		return approval.Resolved{}, err
-	}
-	h.mu.Lock()
-	c := h.claims[id]
-	busy := c != nil && (owner == "" || c.id != owner || c.run != nil)
-	h.mu.Unlock()
-	if busy {
-		_ = pin.Close()
-		return approval.Resolved{}, refusal("checkout_busy")
 	}
 	path, label := pin.Path, target.checkout.Name
 	facts := approval.Object{
@@ -299,8 +349,9 @@ func (h *RunHandler) checkFrozenRun(f *approval.Frozen) (runTarget, error) {
 	return h.target(f.Params)
 }
 
-// Reserve runs before ApproveAll; a busy checkout leaves the proposal pending. The returned
-// cleanup releases only an untransferred claim (e.g. if ApproveAll fails or the start expires).
+// Reserve runs before ApproveAll and before a queued run starts. A busy checkout returns
+// CheckoutBusy, which queues the run. The returned cleanup releases only an untransferred
+// claim (e.g. if ApproveAll fails or the start expires).
 func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (func(), error) {
 	// Window dispatch has no vault key and never calls Unlock. Both approval paths
 	// must still validate the same binding and exact model before committing.
@@ -325,8 +376,8 @@ func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (fun
 	if h.stopping {
 		return nil, approval.ErrStopping
 	}
-	if h.claims[c.checkout] != nil {
-		return nil, refusal("checkout_busy")
+	if held := h.claims[c.checkout]; held != nil {
+		return nil, approval.CheckoutBusy{Holder: held.id}
 	}
 	owned, err := pin.Dup()
 	if err != nil {
@@ -339,7 +390,7 @@ func (h *RunHandler) Reserve(f *approval.Frozen, pin *supervisor.Directory) (fun
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.claims[c.checkout] == c && c.run == nil {
-			delete(h.claims, c.checkout)
+			h.release(c.checkout)
 		}
 	}, nil
 }
@@ -357,8 +408,8 @@ func (h *RunHandler) claimDirectory(pin *supervisor.Directory, owner string) (fu
 		return nil, approval.ErrStopping
 	}
 	id := checkoutID(pin)
-	if h.claims[id] != nil {
-		return nil, refusal("checkout_busy")
+	if held := h.claims[id]; held != nil {
+		return nil, approval.CheckoutBusy{Holder: held.id}
 	}
 	owned, err := pin.Dup()
 	if err != nil {
@@ -371,7 +422,7 @@ func (h *RunHandler) claimDirectory(pin *supervisor.Directory, owner string) (fu
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.claims[id] == c && c.run == nil {
-			delete(h.claims, id)
+			h.release(id)
 		}
 	}, nil
 }
@@ -401,7 +452,11 @@ func (h *RunHandler) bindClaim(f *approval.Frozen, pin *supervisor.Directory, ow
 	}
 	c := h.claims[id]
 	if c == nil || c.id != owner || c.run != nil {
-		return refusal("checkout_busy")
+		holder := ""
+		if c != nil {
+			holder = c.id
+		}
+		return approval.CheckoutBusy{Holder: holder}
 	}
 	c.id = f.ID
 	return nil
@@ -626,7 +681,7 @@ func (h *RunHandler) monitor(j *approval.Journal, c *runClaim, output *superviso
 			return // preserve the outcome but don't close or free the checkout
 		}
 		h.mu.Lock()
-		delete(h.claims, c.checkout)
+		h.release(c.checkout)
 		h.mu.Unlock()
 		if launched {
 			h.record(j, c.id, approval.RunnerEvent{Kind: approval.RunnerClosed})

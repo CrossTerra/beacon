@@ -224,6 +224,10 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 				sealed["original_models"] = f.OriginalModels.object()
 			}
 		}
+	case RunRefused:
+		// The record contract has no refusal type. A run Beacon closed before approval is a decline
+		// whose reason is the fixed refusal code; the person's own decline is person_declined.
+		recordType, m["reason"] = "app.action.declined", e.Reason
 	case "declined", "withdrawn", "expired", "outcome_unknown", "blocked", "needs_reapproval":
 		m["reason"] = e.Reason
 		if e.Reason == BugbotNotSuccessful {

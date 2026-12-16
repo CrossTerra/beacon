@@ -256,6 +256,15 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			}
 			return
 		}
+		if code, final := approval.FinalRunRefusal(err); final && p.Type == approval.Run {
+			// Approving cannot lift this refusal, so the request does not stay waiting on a passkey.
+			r := approval.Refusal{Code: code, Detail: approval.PreflightExplanation(code)}
+			if s.refuseFinal(p, code) {
+				r.Detail += " Beacon closed this request; it was not approved or attempted"
+			}
+			freezeRefused(w, timing, r, false)
+			return
+		}
 		if err != nil {
 			freezeRefused(w, timing, err, timing.Deadline)
 			return

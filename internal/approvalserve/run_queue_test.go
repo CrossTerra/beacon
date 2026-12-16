@@ -1,0 +1,155 @@
+package approvalserve
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CrossTerra/beacon/internal/actsocket"
+	"github.com/CrossTerra/beacon/internal/approval"
+)
+
+func actionStatus(t *testing.T, dir, id string) approval.Object {
+	t.Helper()
+	wire, err := actsocket.Call(t.Context(), dir, approval.Object{"op": "action-status", "id": id}, 0)
+	must(t, err)
+	answer, err := approval.ParseObject(wire)
+	must(t, err)
+	return answer
+}
+
+// An approved run whose checkout is in use is queued, not left waiting on a passkey, and starts
+// once the run holding the checkout is cleaned up.
+func TestServeQueuedRunStartsWhenCheckoutIsReleased(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, _ := signInBrowser(t, opts)
+	first := proposeRun(t, opts.StateDir, "a", "first run")
+	web.runCSRF(first)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(first, "", 200)), 200)
+	waitInvocation(t, a)
+
+	queued := proposeRun(t, opts.StateDir, "alias", "queued run") // the same directory under another name
+	web.runCSRF(queued)
+	page := web.freezeRun(queued, "", 200)
+	if !strings.Contains(page, "Checkout in use by "+first.Runner) || !strings.Contains(page, "starts when the checkout is free") {
+		t.Fatalf("the review did not say approving queues the run: %s", page)
+	}
+	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
+	answer := actionStatus(t, opts.StateDir, queued.ID)
+	if answer["status"] != "approved" || answer["waiting_on"] != "checkout" || answer["checkout_holder"] != first.Runner || answer["review_url"] != nil {
+		t.Fatalf("a queued run's status: %v", answer)
+	}
+	_, detail := web.request(http.MethodGet, "/p/"+queued.ID, nil, 200)
+	for _, want := range []string{"Queued: checkout in use by", first.Runner, "Approved. Beacon starts this run when the checkout is free.", "Cancel queued run"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("detail page missing %q", want)
+		}
+	}
+	// Waiting is not bounded by the start window or a retry deadline; only the holder's release starts it.
+	time.Sleep(2500 * time.Millisecond)
+	if call := waitInvocation(t, a); call.Prompt != "first run" {
+		t.Fatal("the queued run started while its checkout was in use")
+	}
+	must(t, os.Remove(filepath.Join(a, "invocation")))
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	if call := waitInvocation(t, a); call.Prompt != "queued run" {
+		t.Fatalf("the queued run did not start once the checkout was free: %+v", call)
+	}
+	web.waitFor(queued.ID, "runner_closed")
+	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "executed" || answer["waiting_on"] != nil {
+		t.Fatalf("a started run still reports its queue: %v", answer)
+	}
+}
+
+func TestServeCancelsAQueuedRunBeforeItStarts(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, _ := signInBrowser(t, opts)
+	first := proposeRun(t, opts.StateDir, "a", "first run")
+	web.runCSRF(first)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(first, "", 200)), 200)
+	waitInvocation(t, a)
+	queued := proposeRun(t, opts.StateDir, "alias", "queued run")
+	web.runCSRF(queued)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(queued, "", 200)), 200)
+	web.runCSRF(queued)
+	web.request(http.MethodPost, "/decline", map[string][]string{"csrf": {web.csrf}, "id": {queued.ID}, "version": {"2"}}, http.StatusSeeOther)
+	if answer := actionStatus(t, opts.StateDir, queued.ID); answer["status"] != "expired" || answer["waiting_on"] != nil {
+		t.Fatalf("cancelled queued run: %v", answer)
+	}
+	web.waitFor(queued.ID, "You cancelled this run while it was queued")
+	must(t, os.Remove(filepath.Join(a, "invocation")))
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(first.ID, "runner_closed")
+	time.Sleep(2500 * time.Millisecond) // past the queue's next pass
+	if _, err := os.Stat(filepath.Join(a, "invocation")); err == nil {
+		t.Fatal("a cancelled queued run started")
+	}
+}
+
+// A continuation whose checkout was replaced after the earlier run cannot be approved. Review closes
+// it as refused, and the refusal is delivered to Signal like other terminal outcomes.
+func TestServeRefusedRunIsClosedAndDelivered(t *testing.T) {
+	t.Parallel()
+	opts, a, _ := runOptions(t)
+	enableRunContinuation(t, opts.StateDir)
+	posts := make(chan approval.Object, 16)
+	opts.ConnectRecords = func(context.Context) (approval.SignalIdentity, approval.RecordTransport, error) {
+		return approval.SignalIdentity{Person: "act_01m6a6ft00e40r2081040g2081", Handle: "fixture"}, recordsFunc(func(_ context.Context, body []byte) approval.RecordAnswer {
+			record, err := approval.ParseObject(body)
+			if err != nil {
+				t.Error(err)
+				return approval.RecordAnswer{Stopped: "invalid"}
+			}
+			posts <- record
+			return approval.RecordAnswer{EventID: "evt_01m6a6ft00e40r2081040g2081"}
+		}), nil
+	}
+	key, prf := registerFixturePasskey(t, opts.StateDir)
+	web, _ := signInBrowser(t, opts)
+	first := proposeRun(t, opts.StateDir, "a", "first run")
+	web.runCSRF(first)
+	web.request(http.MethodPost, "/approve", web.form(key, prf, web.freezeRun(first, "", 200)), 200)
+	waitInvocation(t, a)
+	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
+	web.waitFor(first.ID, "runner_closed")
+	next := proposeContinuation(t, opts.StateDir, "a", "", first.Runner) // intake cannot see directory identity
+	must(t, os.Rename(a, a+"-old"))
+	must(t, os.MkdirAll(filepath.Join(a, ".git"), 0o700))
+	must(t, os.WriteFile(filepath.Join(a, ".git", "HEAD"), []byte("ref: refs/heads/fixture\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(a, "state"), []byte(opts.StateDir), 0o600))
+	web.runCSRF(next)
+	if page := web.freezeRun(next, "", 409); !strings.Contains(page, "continue_other_target") || !strings.Contains(page, "Beacon closed this request") {
+		t.Fatalf("review did not close the request: %s", page)
+	}
+	answer := actionStatus(t, opts.StateDir, next.ID)
+	if answer["status"] != approval.RunRefused || answer["refusal"] != "continue_other_target" || answer["waiting_on"] != nil || answer["review_url"] != nil {
+		t.Fatalf("refused status: %v", answer)
+	}
+	_, detail := web.request(http.MethodGet, "/p/"+next.ID, nil, 200)
+	if !strings.Contains(detail, "Approving cannot help") || strings.Contains(detail, `action="/freeze"`) {
+		t.Fatal("a refused request kept an Approve control")
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case record := <-posts:
+			m := record["metadata"].(approval.Object)
+			if m["proposal"] == next.ID && record["type"] == "app.action.declined" {
+				if m["reason"] != "continue_other_target" || record["subject"] != "agent-run:fixture:"+strings.TrimPrefix(next.Runner, "run_") {
+					t.Fatalf("refusal record: %v", record)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("the refusal was not delivered")
+		}
+	}
+}

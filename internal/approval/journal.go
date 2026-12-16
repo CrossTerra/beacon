@@ -96,6 +96,9 @@ type View struct {
 	asserted             bool
 	WindowSequence       int64  `json:"-"`
 	WindowPreflightCode  string `json:"-"` // last standing refusal; display only
+	TransitionReason     string `json:"-"` // the fixed reason of the latest transition, such as a refusal code
+	// CheckoutWait is set while a run is queued for its checkout. Local display and status only.
+	CheckoutWait *CheckoutWait `json:"-"`
 	// A review loop's engine state and its children, local only (never a record field).
 	LoopState    *LoopState        `json:"-"`
 	LoopChildren []LoopChildStatus `json:"-"`
@@ -121,8 +124,10 @@ type proposalState struct {
 	windowRetry     windowPreflightRetry
 	gmailReserved   bool
 	hubSpotReserved bool
-	loopGrant       int64 // a loop child: the loop grant (its frozen version) it was approved under
-	failedStopping  bool  // a loop run that failed while the service was shutting down (process-local)
+	loopGrant       int64  // a loop child: the loop grant (its frozen version) it was approved under
+	failedStopping  bool   // a loop run that failed while the service was shutting down (process-local)
+	runQueued       bool   // an approved run waiting for its checkout (a local run_queued frame)
+	checkoutHolder  string // display only: the proposal last seen holding a queued run's checkout
 }
 
 // Journal owns the service's instance lock. It never dispatches an action. A failed append/sync poisons the
@@ -1310,6 +1315,11 @@ func (j *Journal) sweep(at time.Time) error {
 			}
 		case s.Status == "pending" && !at.Before(s.ExpiresAt):
 			reason = "proposal_expired"
+		case s.Status == "approved" && s.runQueued:
+			// A run queued for its checkout waits until the proposal's own expiry, not the start window.
+			if !at.Before(s.ExpiresAt) {
+				reason = "proposal_expired"
+			}
 		case s.Status == "approved" && at.Sub(s.approvedAt) > startWindow:
 			reason = "start_window_passed"
 		}
@@ -1400,6 +1410,9 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	s := j.states[e.ID]
 	if e.Kind == "window_preflight" {
 		return j.foldWindowPreflight(e, s)
+	}
+	if e.Kind == "run_queued" {
+		return j.foldRunQueued(e, s)
 	}
 	if e.Kind == "gmail_reserved" || e.Kind == "gmail_dispatch" {
 		return j.foldGmail(e, s)
@@ -1496,6 +1509,7 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false // a child starts only under its live loop grant, before the loop's deadline
 		}
 		s.Status = e.Kind
+		s.TransitionReason = e.Reason
 		if s.Type == ReviewLoop {
 			switch e.Kind {
 			case "approved":
@@ -1698,7 +1712,13 @@ func foldTransition(s *proposalState, e frame) bool {
 		if s.Type == ReviewLoop {
 			return s.Status == "pending"
 		}
+		if e.Reason == RunCancelled {
+			return s.Status == "approved" && s.runQueued
+		}
 		return s.Approvable() || s.Status == "approved" || s.WhenReady() && s.Status == "waiting" && e.Reason == "deadline_passed"
+	case RunRefused:
+		return s.Type == Run && s.Status == "pending" && s.Loop == "" && IsFinalRunRefusal(e.Reason) &&
+			e.Frozen == nil && e.Result == nil && e.Gates == nil && e.Note == ""
 	case "needs_reapproval":
 		if s.Type == ReviewLoop {
 			return s.Status == LoopRunning && e.Reason == LoopRestart && e.Gates == nil && e.Frozen == nil && e.Result == nil

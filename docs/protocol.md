@@ -191,6 +191,15 @@ with existing operations and record types, but not deferred merge records.
   See the [schema](../contracts/records.schema.json) and
   [wire vectors](../contracts/merge-when-ready-records.json).
 
+### Run refusals and queued runs
+
+A run that Beacon closes before approval, because review or approve-all found a refusal that approving cannot
+lift, uses the existing `app.action.declined` shape on its `agent-run:` subject. `metadata.reason` is the fixed
+refusal code (`continue_unknown`, `continue_other_target` or `continue_no_session`) instead of `person_declined`,
+and there is no sealed part. An approved run queued until its checkout is free adds no record: its `.started`
+follows its `.approved` record, possibly much later but before the proposal's `expires_at`. Neither needs a new
+record type, capability or contract format, and the fixtures do not change.
+
 ### Review loop records
 
 Contract format **3** adds the optional `records.review_loop` capability for the phase 17 review loop

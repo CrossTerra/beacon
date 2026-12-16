@@ -17,7 +17,7 @@ func (j *Journal) windowSummary() ApprovalWindowStatus {
 
 func (j *Journal) awaitingPasskey(s *proposalState, steady time.Time) bool {
 	w := j.windowStatus(s, steady)
-	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit)
+	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit && w.NotReady != WindowCheckoutBusy)
 }
 
 // ActionStatus samples lifecycle and window state together. Window changes do not
