@@ -38,6 +38,7 @@
     {"name":"playbook.dispositions", "calls":["decline playbook drafts", "withdraw a playbook draft", "own playbook drafts", "playbook draft"], "features":["playbook_dispositions"], "required_for_pairing":false, "description":"List the paired person's open drafts and accept passkey claims to decline or withdraw exact playbook drafts."},
     {"name":"records.review_loop", "calls":["ordered approval and runner records"], "features":["review_loop_records"], "required_for_pairing":false, "description":"Accept opted-in review loop records: the loop's lifecycle, app.loop.step and app.loop.ended on its subject, child records linked to the loop, Bugbot thread resolution results and the docs_only gate code."},
     {"name":"attention.get", "calls":["assistant JSON-RPC"], "features":["get_attention"], "required_for_pairing":false, "description":"Serve get_attention and GET and POST /api/attention: what changed since the caller's last look with counts for the rest, optional text, look marks and continuation."},
-    {"name":"attention.owed", "calls":["assistant JSON-RPC"], "features":["attention_owed"], "required_for_pairing":false, "description":"Fill get_attention's owed section from the person's commitments instead of reporting it unavailable."}
+    {"name":"attention.owed", "calls":["assistant JSON-RPC"], "features":["attention_owed"], "required_for_pairing":false, "description":"Fill get_attention's owed section from the person's commitments instead of reporting it unavailable."},
+    {"name":"story.get", "calls":["assistant JSON-RPC"], "features":["get_story"], "required_for_pairing":false, "description":"Serve get_story and GET /api/story: an item's threads by prescribed rules, each with its state, and one merged timeline, read-only."}
   ]
 }

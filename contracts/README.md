@@ -9,8 +9,9 @@ lines in ascending filename order (two spaces, LF, including the last line). `fo
 adding examples is compatible, but changing or removing an existing vector or changing the record schema
 requires a format increase. [Capability names](capabilities.json) are also append-only within a format.
 A name can be published before a Beacon feature uses it, so that a server can advertise it: `attention.get` and
-`attention.owed` describe Signal's `get_attention` tool and `/api/attention` routes, which Beacon only forwards
-through `beacon mcp`, and a server that omits them leaves no capability gap
+`attention.owed` describe Signal's `get_attention` tool and `/api/attention` routes, and `story.get` its
+`get_story` tool and `/api/story` route, which Beacon only forwards through `beacon mcp`, and a server that omits
+them leaves no capability gap
 (see [protocol](../docs/protocol.md#server-capabilities)).
 
 Most vectors have a stable `name`, an `input`, and an `expected` object. For `canonical.json` the input is

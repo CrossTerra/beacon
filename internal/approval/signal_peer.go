@@ -49,7 +49,7 @@ var (
 	retiredCapabilities = []string{"attention.read"}
 	// unusedCapabilities are published so that Signal can advertise them before any
 	// Beacon feature uses them, so a server that omits one has no gap either.
-	unusedCapabilities = []string{"attention.get", "attention.owed"}
+	unusedCapabilities = []string{"attention.get", "attention.owed", "story.get"}
 	// unwiredCapabilities gate a feature Signal does not accept yet, so a server that
 	// omits one has no gap, but the feature still needs it: loop records stay local
 	// without it. records.review_loop is removed from this list in the change that
