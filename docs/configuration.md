@@ -101,6 +101,19 @@ Beacon reads it at startup and fixes the choice at proposal intake. It does not 
 rewrite existing records or clear a stopped outbox. Do not downgrade to a version that ignores the journal's
 local-only flag. See [approval delivery](go-approvals.md#journal-and-record-delivery).
 
+## Work loop settings
+
+An optional `work_loop` object in the approval service's private `agent-runs.json` configures the
+[work loop](work-loop.md):
+
+```json
+{"work_loop": {"checkout": "playbook", "model": "anthropic/claude-sonnet-5", "agent": "work-loop", "wake_minutes": 30}}
+```
+
+`checkout` and `model` must name a configured checkout and model. `agent` (optional) is a lowercase OpenCode agent
+name. `wake_minutes` (optional, 0 to 1440, default 30; 0 turns interval wake-ups off). Unknown keys, or values
+outside these rules, prevent the run configuration from loading. Beacon reads it at startup.
+
 ## Review loop settings
 
 Two optional top-level fields of the approval service's private `agent-runs.json` (see

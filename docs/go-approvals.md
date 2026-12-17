@@ -668,7 +668,10 @@ A field refusal does not by itself show that Signal lacks support, so check the 
 On Linux, use the native binary (a symlink to it is fine), not a script wrapper: the reaper verifies
 the executable and its argument vector before confirming launch. Beacon does not invoke a login
 shell or start OpenCode to discover models during review.
-OpenCode uses its own configuration and sign-in under your home directory. The fixed environment includes
+OpenCode uses its own configuration and sign-in under your home directory. Beacon also gives every run its own
+OpenCode configuration in `OPENCODE_CONFIG`, merged over yours: the [OpenCode gate](opencode-gate.md) and one
+`beacon mcp` server ([the loop's environment](work-loop.md#the-loops-environment)). A run whose configuration cannot
+be written fails to launch. The fixed environment includes
 the vetted executable's directory, `~/.local/bin` if its directory chain passes the same check, and system directories on `PATH`.
 It does not pass through the service's `PATH` or credentials. The optional `path` list prepends directories in the order given. Each entry must be an
 existing absolute directory owned by the service user or root, not world-writable, and not containing a colon.
@@ -677,6 +680,27 @@ On standard macOS, `admin` members can already become root with `sudo`, so this 
 Beacon refuses a symlink at the listed entry and rechecks these directories immediately
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
+
+**Your terminal's environment** (DEC-125). Set `login_shell` to the absolute path of your shell, such as
+`"/bin/bash"`, to give every agent (runs, review loop rounds and the [work loop](work-loop.md)) the environment it
+would have if you started it from a terminal. Before each launch Beacon runs that shell as an interactive login
+shell (`-i -l -c`) in your home directory, starting from only your identity, a system `PATH` and
+`TERM=xterm-256color`. The shell reads your profile (for bash, `/etc/profile`, `~/.bash_profile` and whatever it
+sources, such as `~/.bashrc`), then prints its environment after a random marker, so anything the profile prints is
+ignored. The agent starts with that environment: your `PATH`, version managers such as nvm and pyenv, and every
+variable you export. Beacon then:
+
+- sets `HOME`, `USER` and `LOGNAME` to your account;
+- appends the `path` entries, OpenCode's directory and `~/.local/bin` where your `PATH` lacks them;
+- drops `PWD`, `OLDPWD`, `SHLVL` and `_`, every `OPENCODE_*` and `BEACON_*` variable, so a profile cannot change
+  the gate's configuration, and `DYLD_*` and `LD_*` loader variables;
+- adds its own OpenCode configuration, as for any run.
+
+The shell must be a trusted executable (owned by you or root, not writable by others). A profile that fails,
+prints more than 1 MiB or takes more than 20 seconds refuses the launch with `login_shell_failed`; Beacon never
+falls back to the fixed environment. Agents then hold every secret your profile exports. The
+[gate](opencode-gate.md) holds only the commands on its catch list, so a token in the environment can be used by
+any other program, such as `curl`. Without `login_shell`, runs get the fixed environment above.
 
 Two fields matter only to [review loops](#review-loops). `git` is the absolute path of the Git executable you trust;
 without it Beacon looks for `git` on the service's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin` and
@@ -969,7 +993,8 @@ when-ready `github.merge` you approve separately ([merges](#merges)).
 The service accepts loops when it has [agent runs](#agent-runs-and-checkouts) with a checkout that has a worktree
 root, the GitHub action provider, and a paired Signal whose playbook has released `builder-limits` and
 `review-limits`. Then `beacon act types` and `beacon_act_types` list `agent.review_loop`; otherwise the socket answers
-a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`.
+a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`,
+except from the [work loop's](work-loop.md) job (DEC-121).
 
 ### Start a loop
 
@@ -1079,7 +1104,7 @@ two worktrees, and the listed GitHub writes, until the deadline), and that with 
 head and a merge needs its own approval. One passkey assertion approves exactly that statement.
 
 A loop is never approved any other way: it cannot join a batch, an approve-all opening or renewal sheet or
-standing dispatch, and a supervised run cannot propose one. The approval covers nothing a loop's runs propose.
+standing dispatch, and no supervised run but the work loop's job can propose one (DEC-121). The approval covers nothing a loop's runs propose.
 Beacon marks every proposal made by one of a loop's runs in its journal when it records it, and checks the mark
 again on replay. A marked proposal needs its own approval: it cannot join a batch, an opening or renewal sheet or
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
@@ -1345,8 +1370,8 @@ started, reports a merge that has started rather than undoing it, and releases t
 review named another head than the one it was pinned to), `gate_reasons` (the latest gate reasons at the gates),
 `waiting`, and once it ended its `outcome`,
 `stop_reason` (with `error` for `run_failed`) or merge `native`, and `children`, each `{type, proposal_id, status,
-runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it, and a
-supervised run cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither
+runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it,
+including the work loop's job for loops it proposed, and other supervised runs cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither
 copies report text, prompts, templates, limits or paths.
 
 ### Loop records
@@ -1523,7 +1548,8 @@ exact Signal/app binding in the unattended vault. A cutover must rotate the exis
 a different actor. The collector has a separate config, key and outbox. A missing or unreadable approval-app key
 leaves delivery pending and makes the questions list unavailable.
 
-The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check. It
+The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check, and
+at once when `beacon mcp` reports that an assistant asked a question (DEC-126). It
 uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
 app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
 returns 404, Beacon reads `questions` from
@@ -1560,6 +1586,9 @@ join a batch or the opening sheet, or start under an open window. Without a wind
 applies, including ordinary batches for eligible merges and Slack posts. Runs Beacon proposes to
 [resume after a restart](#resume-interrupted-runs) are never covered or listed in the opening sheet. Gmail sends, local rules changes,
 playbook claims and draft decisions, restriction confirmations and questions are never covered.
+[Command permits](opencode-gate.md#answering-a-permit) proposed while a window is open are allowed without a
+click, from any agent, including runs Beacon started and the work loop, up to 30 a minute and 600 an hour; they
+never count toward or end the window's start limits (DEC-124).
 There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
 A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
@@ -1706,6 +1735,9 @@ the configured origin), `open` (issues a browser sign-in code, not authority to 
 (matches a parsed command against the [command rules](opencode-gate.md#command-rules), for any admitted peer). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
+`question-asked` (`{"op":"question-asked","id":"evt_…"}`) is a hint from `beacon mcp` that its assistant asked you a
+question in Signal: the service reads your questions again at once, and, if the peer is the work loop's job,
+remembers the ID to wake the loop when it is answered (DEC-126). It grants nothing and returns `{"ok":true}`.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
 only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types,
 how it stopped and when), and refuses peers attributed to supervised runs.
@@ -1729,7 +1761,7 @@ to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](comma
 `action-status` requests and print what this tool would return; `wait` repeats the batched request, each at
 most 40 seconds, until its condition or its own deadline. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
-omits Gmail and rules for supervised connections. For other peers it describes the MCP edit format for rules.
+omits rules for supervised connections, and Gmail for all of them but the [work loop's](work-loop.md) (DEC-123). For other peers it describes the MCP edit format for rules.
 
 Each MCP call opens a new same-user socket connection. Window eligibility uses the same kernel peer,
 login session, coalition and run attribution checks as CLI calls; `clientInfo.name` is only a display label.

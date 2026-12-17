@@ -26,7 +26,8 @@ or details. A session can read, decline and stop runs; it cannot approve. Resolv
 freeze the exact action. A [command permit](opencode-gate.md#answering-a-permit) takes a fresh, user-verified
 passkey assertion over its hash without PRF; it opens no vault. Any other approval requires a fresh passkey assertion binding the approved hash, with user
 verification and PRF to open the write vault. In ordinary review, GitHub merges and Slack posts can share a batch
-assertion (up to 10 explicitly selected actions); a run cannot join that batch. A passkey-approved macOS
+assertion (up to 10 explicitly selected actions); a run cannot join that batch, and neither can a merge or post
+that a supervised run (the work loop or an agent run) proposed. A passkey-approved macOS
 [approve-all window](go-approvals.md#approval-windows) can cover eligible writes and runs without per-request review.
 Only the model of a run can be changed at review. An assertion on a stale, consumed, withdrawn or expired
 snapshot approves nothing.

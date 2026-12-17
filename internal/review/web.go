@@ -74,6 +74,7 @@ type Site struct {
 	sessionLog      *log.Logger
 	signIns         map[string]signInChallenge // guarded by sessions.mu; never an approval hold
 	questionHolds   map[string]questionHold    // guarded by sessions.mu, at most one per session
+	workLoopHolds   map[string]workLoopHold    // guarded by sessions.mu, at most one per session
 	playbookHolds   map[string]playbookHold    // guarded by sessions.mu, at most one per session
 	personalHolds   map[string]personalHold    // guarded by sessions.mu, at most one per session
 	google          *GoogleSettings
@@ -180,7 +181,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var sess session
 		var err error
 		switch r.URL.Path {
-		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
+		case "/freeze", "/window/prepare", "/settings/begin", "/approve", "/window/approve", "/questions/answer", "/work-loop/message/prepare", "/work-loop/message/send", "/playbook/prepare", "/playbook/confirm", playbookDeclinePath, playbookWithdrawPath, playbookRestorePath + "/prepare", playbookOwnersPath + "/prepare", releaseFYIDetailPath, "/settings/google/verify", "/settings/google/disconnect":
 			sess, err = s.lookupSessionWithReadLease(r)
 		default:
 			s.sessionRequests.RLock()
@@ -251,6 +252,18 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/settings/begin", "/settings/save":
 			s.changeCredentials(w, r)
 			return
+		case "/work-loop/message/prepare":
+			s.prepareWorkLoopMessage(w, r, sess)
+			return
+		case "/work-loop/message/send":
+			s.sendWorkLoopMessage(w, r, sess)
+			return
+		case "/work-loop/start":
+			s.startWorkLoop(w, r)
+			return
+		case "/work-loop/stop":
+			s.stopWorkLoop(w, r)
+			return
 		case "/permit/allow":
 			s.allowPermitByClick(w, r, sess)
 			return
@@ -312,6 +325,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/settings":
 		s.showSettings(w, r)
+		return
+	case "/work-loop":
+		s.showWorkLoop(w, r)
 		return
 	}
 	s.sessionRequests.RLock()
@@ -396,7 +412,9 @@ func (s *Site) allowForm(w http.ResponseWriter, r *http.Request) bool {
 		limit = 64 << 10
 	} else if r.URL.Path == "/questions/prepare" {
 		limit = 160 << 10 // four 4,000-UTF-16-unit answers, URL-encoded
-	} else if r.URL.Path == "/questions/answer" || r.URL.Path == "/playbook/confirm" || r.URL.Path == personalConfirm {
+	} else if r.URL.Path == "/work-loop/message/prepare" {
+		limit = 64 << 10 // a 4,000-character message, URL-encoded
+	} else if r.URL.Path == "/questions/answer" || r.URL.Path == "/playbook/confirm" || r.URL.Path == personalConfirm || r.URL.Path == "/work-loop/message/send" {
 		limit = 40 << 10 // same assertion fields as passkey sign-in, plus CSRF
 	} else if r.URL.Path == "/settings/google/start" {
 		limit = 32 << 10 // URL-encoded Desktop client JSON

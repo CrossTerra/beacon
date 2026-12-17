@@ -27,7 +27,7 @@ const (
 	mcpDelegation        = "To delegate code changes, use agent.run; a client's own subagent or task tool is not delegation."
 	mcpActionHelp        = "To act for the person, use Beacon's tools. Call beacon_act_types to see what this connection can propose, then beacon_act_propose with one draft. Eligible drafts can start under an open approve-all window; set approval_required: true for anything the person must name personally or that you judge needs individual review. No tool approves; only the person's passkey does, at review_url or by opening an approve-all window. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey, not from pending or the window alone. waiting_on: checkout means a run is queued to start when its checkout is free, if approval still permits it. Refused means approving cannot help, so do not re-propose it unchanged. Never re-propose an uncertain submission or outcome. For github.pr.create, give a branch already pushed to GitHub and its full head_sha; report the pr_url or native PR ID from status. For agent.run, executed means launched, not finished. " + mcpDelegation
 	mcpPRStatusHelp      = "Before a merge, call beacon_pr_status and compare head_sha to the exact commit you reviewed; require ready for an immediate merge. To approve now and merge later, propose github.merge with when_ready: true and the reviewed head. The status read never approves, schedules or merges."
-	mcpGmailHelp         = "For mail, use beacon_gmail_propose_send for a plain-text draft, or gmail.send with beacon_act_propose. Each send needs the person's own passkey approval; only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
+	mcpGmailHelp         = "For mail, use beacon_gmail_propose_send for a plain-text draft, or gmail.send with beacon_act_propose. Each send needs the person's own passkey approval; only executed confirms sending. Of supervised runs, only the work loop can propose Gmail sends; none can propose rules changes."
 	mcpHubSpotHelp       = "Use hubspot.email.draft with beacon_act_propose if it appears in discovery. It requires individual passkey review and never sends. Report the draft_id and draft_url from status; partial means a draft exists but the edits were not confirmed. Supervised runs cannot propose HubSpot drafts."
 	mcpLocalInstructions = mcpActionHelp + "\n\n" + mcpPRStatusHelp + "\n\n" + mcpGmailHelp + "\n\n" + mcpHubSpotHelp + "\n\n" + mcpRulesInstruction
 )
@@ -154,7 +154,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 		}
 		id, _ = args["proposal_id"].(string)
 		if !approval.ValidID(id, "apr") || approval.CheckKeys(args, "", "proposal_id", "after", "wait") != nil {
-			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait.")
+			return rulesToolError("invalid", "Give the original proposal_id and optional after and wait, or proposals: [{proposal_id, after}] to follow several.")
 		}
 		after, afterOK := mcpNonnegativeInt(args, "after")
 		seconds, waitOK := mcpNonnegativeInt(args, "wait")

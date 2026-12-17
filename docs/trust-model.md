@@ -22,7 +22,8 @@ statement: up to `caps.runs` unsandboxed OpenCode launches in one checkout and i
 approved models and templates and the released limits texts shown at review, plus the GitHub writes it lists
 until its deadline. It runs only on an existing pull request: a loop never opens one, and a statement with
 `create` is refused with `pr_required`. It needs one individual passkey assertion and never joins a batch, an
-approve-all sheet or standing dispatch; a supervised run cannot propose one, and proposals from a loop's runs stay
+approve-all sheet or standing dispatch; no supervised run but the [work loop's](work-loop.md) job can propose one
+(DEC-121), and proposals from a loop's runs stay
 individual. The service runs loops when it has agent runs, supervision, GitHub actions and the paired playbook.
 A loop prepares its worktrees, launches its build, runs fresh reviews, fix rounds and gate rounds, and reads its
 gates with the GitHub read token; it makes no GitHub write
@@ -37,12 +38,14 @@ and stops all subsequent launches; a builder may already have pushed before a re
 Beacon does not accept a Signal response as approval. With a trusted local machine and review browser, each
 write by a Beacon action handler or `agent.run` launch needs a passkey assertion covering that request unless
 covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all, reviewed GitHub merges and
-Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
+Slack posts can share one batch assertion, unless a supervised run proposed them: each of those needs its own
+(DEC-115). So can the runs Beacon itself proposes to
 [resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
 Applying a rules proposal or confirming a playbook claim always needs its own assertion. A
 [command permit](opencode-gate.md#answering-a-permit) needs a presence assertion over its hash, alone or in a batch of
-permits only; it is never covered by approve-all.
+permits only, or an open approve-all window allows it without a click if it was proposed after the window opened
+(DEC-124).
 
 A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
 recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
@@ -154,13 +157,24 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   review asks for a presence assertion with user verification, without PRF, and the
   [dispatcher](../internal/approvalserve/dispatch.go) accepts an approval without a vault key only when every item
   is a permit, and refuses a permit with one. Permits batch only with each other, in review, the dispatcher and
-  the journal, including on replay. They are never window-eligible and never sent to Signal. While a window is
-  open, one permit can also be allowed by a click from a passkey session asserted in that window at or after it
+  the journal, including on replay. They are never sent to Signal. While a window is open, Beacon allows each
+  permit proposed after it opened, from any peer including supervised runs, with no click, at most 30 a minute
+  and 600 an hour, without counting toward or ending the window's start limits
+  ([`ApprovePermitUnderWindow`](../internal/approval/command_window.go), DEC-124). This lets any agent run any
+  caught command while you have approve-all on. Otherwise one permit can also be allowed by a click from a passkey session asserted in that window at or after it
   opened ([`permitClickWindow`](../internal/review/command.go)); the journal checks the window again and records
   it ([`ApprovePermitByClick`](../internal/approval/command_click.go)). A `beacon open` session, which any
   same-user socket peer can mint, cannot click. A rule saved with "Allow commands like this" lasts beyond any
   window, so it needs a passkey assertion that binds the rule's statement
   ([`PermitRuleChallenge`](../internal/passkey/challenge.go)); the service saves only that rule.
+- **The work loop.** Only Beacon proposes [`agent.work_loop`](work-loop.md), from its page; one presence assertion
+  approves it, never a batch, window or standing dispatch ([journal](../internal/approval/work_loop.go)). The loop
+  runs as the person, like an approved run, in an environment Beacon builds: the gate and one `beacon mcp` server.
+  Its OpenCode server listens on loopback with a per-start password held only in Beacon's memory; any same-user
+  process can try the port but gets 401 without it. Processes it starts are attributed to its job, so their
+  proposals have a supervised run's restrictions. Stopping it needs only a session. A message to the loop needs a
+  fresh presence assertion over its exact text, delivery and session
+  ([review](../internal/review/work_loop_message.go)); it is journaled before it is posted and never retried.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,
@@ -566,7 +580,7 @@ ordinary Signal forwarding.
 | Slack approvals: the Slack user token's bearer header and the conversation and thread ids go only to Slack. Only after approval does the frozen draft go to Slack, with unfurls off and a random operation UUID as message metadata and `client_msg_id`; apps that read the message's metadata can see the UUID. Signal gets the journal's records: the native message id is plain; the draft, reason and approval details are sealed by Signal | The thread root's preview and the app's operation UUID are never sent to Signal |
 | GitHub PR creation (DEC-76): a single approved create request sends the frozen draft to the existing GitHub API origin and only for a repository on the explicit PR creation allowlist. Only an explicit record opt-in can send a confirmed result to Signal on the PR subject. Scoped action status can return the PR number, native ID and link for GitHub.com. | The proposal's title, body, reason, preliminary lifecycle, individual entry on the window sheet and counts-only review context do not go to Signal. The write token uses the merge slot and never goes to the browser or an assistant. |
 | Google action setup exchanges codes and refresh grants at `oauth2.googleapis.com` and compares the two access tokens' account IDs there. The tokeninfo request sends the access token in its POST form body, never the URL. Setup checks the Gmail profile at `gmail.googleapis.com` and, if tokeninfo fails or lacks a usable ID, primary Calendar identity at `www.googleapis.com`. Disconnect posts the action read refresh token only to Google's revocation endpoint. The browser visits the consent origin. | No mail or event content goes out. Only the action Desktop client and read refresh grant go in the unattended slot; the write refresh grant goes in `write-google.sealed`. No credential goes to the journal, Signal, assistant, or a window. |
-| Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused. If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
+| Gmail sends (DEC-73): the signed-in review browser sees escaped draft and thread context. The exact plain-text draft goes to Gmail only after a separate passkey assertion and a durable one-shot claim. The Gmail MCP tools return only a review link, proposal ID, status and fixed text; supervised runs are refused, except the [work loop's](work-loop.md) job (DEC-123). If record delivery is opted in, Signal gets sealed parameters and fixed results on the person's subject or Gmail thread, with only Gmail's native message ID outside the seal. | Thread context, RFC Message-ID and history position are excluded from Signal; the latter two are local journal markers. Private-list entries and match reasons stay local. A match or an unavailable policy raises records to `owner`. |
 | HubSpot email drafts (DEC-96): a separate portal-bound read key checks templates and verifies results. The distinct write key opens only for an individual passkey assertion, after a durable rate charge. It can clone an ordinary draft once and update only the new draft's subject and content, with no route to publish, send, schedule or delete. The key itself can edit other emails in the portal; Beacon's request checks narrow its use. | Both keys are separate from the collector. Neither can go to an assistant or a window. Template names and warnings are escaped, display-only context. Parameters, markers and outcomes stay in the private journal, never in Signal. Scoped status exposes the verified draft ID and HubSpot editor link, or the draft ID and link for a partial result. |
 | The lease: your Signal handle, a random instance id and the lease period, as a lease in Signal's lease API (not an event) or, where Signal does not offer one, as a claim event | Rule names, and why an item matched |
 | With a Google or Slack source, a read of Signal's restricted prefixes (`GET /api/restrictions`), which sends nothing but the key | Reported personal stems (`personal-restrictions.json`), separate passkey confirmations (`personal-confirmations.json`), the Slack name cache and the record of threads checked for a retitle |
@@ -1007,7 +1021,8 @@ ordinary Signal forwarding.
      read generation. Disconnect at either configured origin requires its own fresh, one-use, user-verified
      passkey assertion, without PRF or access to the write vault. Preparing one does not discard pending setup.
      Google's only action handler is `gmail.send` (DEC-73). Each send needs its own passkey assertion; it never
-     joins an ordinary batch or an approve-all window, and Google tokens are never held in window custody. There
+     joins an ordinary batch or an approve-all window, and Google tokens are never held in window custody. Of
+     supervised runs, only the work loop's job can propose one (DEC-123). There
      is no Calendar action.
 15. **Slack approval records use trusted visibility.** Beacon verifies the Slack user, workspace and visibility before
      writing `proposed`. Only a conversation Slack confirms as public gets a conversation subject; private channels,
@@ -1067,7 +1082,8 @@ ordinary Signal forwarding.
       key. Ending it zeroes and unmaps every page. Runs contribute no credential. No window token is written to
       disk or recovered from the journal. A started dispatch copies its token for the existing client. The HTTP header
       copy can remain in ordinary process memory, including after it is freed, just as for individual approval. Only merges
-      and posts, or Beacon's own resume runs among themselves, share an ordinary batch assertion (up to ten). Rules
+      and posts not proposed by a supervised run, or Beacon's own resume runs among themselves, share an ordinary
+      batch assertion (up to ten). Rules
       changes always need their own assertion.
       The separate approve-all assertion can also cover runs at their proposed models, each with a distinct pinned
       checkout. Every required write token must unseal before approval is recorded.
@@ -1181,7 +1197,8 @@ ordinary Signal forwarding.
   or that the remote server implements a known tool honestly.
 
 - **An agent run is not a sandbox (13.00-D12, D22).** It runs as the person, with `--auto` and their files, and can
-  do anything they can. Beacon supplies a fixed environment, not their login environment.
+  do anything they can. Beacon supplies a fixed environment, or with `login_shell` set their login shell's
+  environment, including every secret their profile exports (DEC-125), less OpenCode, Beacon and loader variables.
   Approving it approves a launch in one checkout, not what the agent
   then does; a checkout's own `bin/run` guardrails are not applied. A descendant that leaves its process group in the
   ways [supervision](supervision.md) describes can outlive Stop on macOS. The run's output and error files stay

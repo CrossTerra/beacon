@@ -485,6 +485,7 @@ type mcpRequest struct {
 	agent    string
 	start    bool
 	decorate map[any]mcpDecoration
+	ask      any // the JSON-RPC ID of a single ask_question call, to report the question it creates
 }
 
 func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
@@ -520,6 +521,9 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			params, _ := m["params"].(map[string]any)
 			name, _ := params["name"].(string)
 			args, _ := params["arguments"].(map[string]any)
+			if normalizeMCPTool(name) == "ask_question" && !batch {
+				request.ask = mcpID(m["id"])
+			}
 			if name == "record_event" && mcpPlaybookWrite(args) {
 				f.rpcError(m["id"], -32602, "Shared playbook confirmations, declines, passkey withdrawals, restores and owner changes require Beacon browser review.", mcpFailure{reason: mcpInvalidRequest}, nil)
 				return mcpRequest{}, false
@@ -661,6 +665,11 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 		f.learnSignalInitialize(answer, request.decorate)
 		f.learn(answer)
 		f.emit(answer)
+		if m, ok := answer.(map[string]any); ok && request.ask != nil && mcpID(m["id"]) == request.ask {
+			if id := askedQuestionID(m["result"]); id != "" {
+				go f.reportQuestion(id)
+			}
+		}
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
 		request.ids = missing

@@ -57,6 +57,7 @@ internal/limited/limited_test.go TestResetHeader NewServer
 internal/limited/limited_test.go TestRateLimitErrorCarriesTheAnswer NewServer
 internal/limited/limited_test.go TestOneAttemptDoesNotSleep NewServer
 internal/limited/limited_test.go TestLongRetryAfterHoldsLaterRequests NewServer
+internal/opencodeserver/client_test.go serve NewServer
 internal/review/browser_test.go TestBrowserRegistersThroughThePageCSP NewTLSServer
 internal/review/browser_test.go TestBrowserPasskeySignInThroughPageCSP NewTLSServer
 internal/review/browser_test.go TestBrowserReviewRefresh NewTLSServer

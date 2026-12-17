@@ -122,17 +122,72 @@ const escape = (p) => p.replace(/[.+]/g, "\\$&")
 const namesCaught = (text, policy) =>
   Object.keys(policy.catch).some((p) => new RegExp(`(^|[^A-Za-z0-9_-])${escape(p)}([^A-Za-z0-9_-]|$)`).test(text))
 
-// parse returns every command the string runs, including those inside substitutions and shell strings.
+const HEREDOC = /^__BEACON_HEREDOC_(\d+)__$/
+
+// extractHeredocs replaces each here-document's operator with a placeholder word and removes its body, so the
+// body is not read as commands. Only an operator outside quotes counts, and only a body whose delimiter line is
+// found: an unterminated one is left in place and parsed as commands, which fails safe.
+function extractHeredocs(command) {
+  const lines = command.split("\n")
+  const bodies = []
+  const out = []
+  let quote = ""
+  for (let n = 0; n < lines.length; n++) {
+    let line = lines[n]
+    const found = []
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]
+      if (quote) {
+        if (c === "\\" && quote === '"') i++
+        else if (c === quote) quote = ""
+        continue
+      }
+      if (c === "\\") {
+        i++
+        continue
+      }
+      if (c === "'" || c === '"') {
+        quote = c
+        continue
+      }
+      if (c !== "<" || line[i + 1] !== "<" || line[i + 2] === "<") continue
+      const m = /^<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_.-]+))/.exec(line.slice(i))
+      if (!m) continue
+      found.push({ start: i, end: i + m[0].length, strip: m[1] === "-", delim: m[2] ?? m[3] ?? m[4] })
+      i += m[0].length - 1
+    }
+    let next = n + 1
+    const taken = []
+    for (const h of found) {
+      let end = next
+      while (end < lines.length && (h.strip ? lines[end].replace(/^\t+/, "") : lines[end]) !== h.delim) end++
+      if (end >= lines.length) break // unterminated: leave this and later operators as written
+      taken.push({ ...h, body: lines.slice(next, end).join("\n") })
+      next = end + 1
+    }
+    for (const h of taken.reverse()) {
+      bodies.push(h.body)
+      line = line.slice(0, h.start) + ` __BEACON_HEREDOC_${bodies.length - 1}__ ` + line.slice(h.end)
+    }
+    out.push(line)
+    n = taken.length ? next - 1 : n
+  }
+  return { text: out.join("\n"), bodies }
+}
+
+// parse returns every command the string runs, including those inside substitutions, shell strings and
+// here-documents fed to a shell or an interpreter.
 export function parse(command, policy, depth = 0) {
   if (depth > MAX_DEPTH) return [{ program: "sh", subcommand: [], options: [], arguments: [command], embedded: true }]
   const subs = []
-  const tokens = tokenize(command, subs)
+  const { text, bodies } = extractHeredocs(command)
+  const tokens = tokenize(text, subs)
   const out = []
   for (const sub of subs) out.push(...parse(sub, policy, depth + 1))
   let segment = []
   const flush = () => {
     if (segment.length)
-      for (const c of parseArgv(segment, policy, depth)) {
+      for (const c of parseArgv(segment, policy, depth, bodies)) {
         // A shell or interpreter reading code from standard input: look for caught names in the whole string.
         if (c.stdin) {
           if (namesCaught(command, policy)) out.push({ program: c.program, subcommand: [], options: [], arguments: [command], embedded: true })
@@ -148,10 +203,16 @@ export function parse(command, policy, depth = 0) {
   return out
 }
 
-function parseArgv(input, policy, depth) {
+function parseArgv(input, policy, depth, bodies = []) {
   const argv = []
+  const fed = [] // here-document bodies this command reads on standard input
   for (let i = 0; i < input.length; i++) {
     const a = input[i]
+    const h = HEREDOC.exec(a)
+    if (h) {
+      fed.push(bodies[Number(h[1])] ?? "")
+      continue
+    }
     if (/^\d*(>>?|<<?<?|&>>?|>&|<&)$/.test(a)) {
       i++ // a redirection and its target
       continue
@@ -184,6 +245,9 @@ function parseArgv(input, policy, depth) {
   if (i >= argv.length) return []
   const program = basename(argv[i])
   const rest = argv.slice(i + 1)
+  if (fed.length && SHELLS.has(program)) return fed.flatMap((body) => parse(body, policy, depth + 1))
+  if (fed.length && (INTERPRETERS.has(program) || /^python3?\.\d+$/.test(program)) && fed.some((b) => namesCaught(b, policy)))
+    return [{ program, subcommand: [], options: [], arguments: [...rest, ...fed], embedded: true }]
   if (SHELLS.has(program)) {
     const c = rest.findIndex((x) => /^-[a-z]*c[a-z]*$/.test(x))
     if (c >= 0 && rest[c + 1] !== undefined) return parse(rest[c + 1], policy, depth + 1)
@@ -222,8 +286,10 @@ function parseArgv(input, policy, depth) {
     if (a.startsWith("--") && eq > 2 && LONG.test(a.slice(0, eq))) {
       options.push({ name: a.slice(0, eq), value: a.slice(eq + 1) })
     } else if (LONG.test(a) || SHORT.test(a)) {
+      // An option takes the next word as its value unless the catch list names it as a flag.
       const next = rest[j + 1]
-      options.push({ name: a, value: next !== undefined && !next.startsWith("-") ? rest[++j] : null })
+      const flag = caught?.flags?.includes(a)
+      options.push({ name: a, value: !flag && next !== undefined && !next.startsWith("-") ? rest[++j] : null })
     } else if (SHORTS.test(a)) {
       for (const f of a.slice(1)) options.push({ name: `-${f}`, value: null })
     } else if (subcommand.length < depthLimit && args.length === 0 && WORD.test(a)) {

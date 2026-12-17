@@ -311,9 +311,9 @@ func (s *Site) prepareWindow(w http.ResponseWriter, r *http.Request) {
 	grant := approval.NewWindowGrant(s.now())
 	item.window = &grant
 	until := grant.Expiry().Local().Format("15:04 MST")
-	page.WindowText = "Approve eligible requests from this Mac’s login session until " + until + "."
+	page.WindowText = "Approve eligible requests from this Mac’s login session, and allow the commands agents ask to run, until " + until + "."
 	if len(hashes) > 0 {
-		page.WindowText = fmt.Sprintf("Approve these %d, and eligible requests from this Mac’s login session until %s.", len(hashes), until)
+		page.WindowText = fmt.Sprintf("Approve these %d, eligible requests from this Mac’s login session, and the commands agents ask to run, until %s.", len(hashes), until)
 	}
 	issued = s.challenge(w, creds[0], rev, item, page, func(instance string, nonce []byte) ([]byte, error) {
 		return passkey.ApproveAllChallenge(s.origin.URL(), instance, nonce, hashes, grant)

@@ -70,8 +70,10 @@ type frame struct {
 	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
 	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
 	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
-	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-112).
+	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-112),
+	// or, with WindowAuto, allowed by the window itself, with no click (DEC-124).
 	ClickWindow int64 `json:"click_window,omitempty"`
+	WindowAuto  bool  `json:"window_auto,omitempty"`
 	// Interrupted marks a loop run's failure recorded after the service began shutting down: the
 	// shutdown caused it, and replay keeps that classification.
 	Interrupted bool `json:"interrupted,omitempty"`
@@ -110,6 +112,8 @@ type View struct {
 	DeclineNote string `json:"-"`
 	// ClickWindow is the approve-all window a permit was allowed under by a click, for display.
 	ClickWindow int64 `json:"-"`
+	// WindowAuto marks a permit the open approve-all window allowed without a click (DEC-124).
+	WindowAuto bool `json:"-"`
 }
 
 type proposalState struct {
@@ -147,8 +151,9 @@ type Journal struct {
 	id                      string
 	states                  map[string]*proposalState
 	runsByID                map[string]*proposalState
-	resumed                 map[string]bool // runner IDs Beacon has already proposed to resume
-	resumeChecked           int             // frame index of the latest resume check at startup
+	workLoopJobs            map[string]string // the work loop's supervisor job ID to its proposal ID (DEC-121)
+	resumed                 map[string]bool   // runner IDs Beacon has already proposed to resume
+	resumeChecked           int               // frame index of the latest resume check at startup
 	active                  map[string]*proposalState
 	order                   []*proposalState
 	changed                 chan struct{}
@@ -171,6 +176,7 @@ type Journal struct {
 	runStarts               runStartHistory
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
+	windowPermits           []time.Time // when approve-all allowed each permit, for its own limits (DEC-124)
 	windowRetryLimit        time.Duration
 	gmailReservations       []int64
 	hubSpotReservations     []int64
@@ -224,7 +230,7 @@ func openJournalWithStartup(dir string, now func() time.Time, after string, hook
 		return nil, err
 	}
 	j := &Journal{dir: filepath.Clean(dir), lock: lock, states: make(map[string]*proposalState), active: make(map[string]*proposalState),
-		runsByID: make(map[string]*proposalState), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
+		runsByID: make(map[string]*proposalState), workLoopJobs: make(map[string]string), resumed: make(map[string]bool), changed: make(chan struct{}), hooks: hooks, steadyNow: time.Now,
 		activeLoops:      DefaultActiveLoops,
 		windowLimits:     windowLimits{perMinute: DefaultWindowStartsPerMinute, perHour: DefaultWindowStartsPerHour},
 		windowRetryLimit: DefaultWindowPreflightRetrySeconds * time.Second}
@@ -379,7 +385,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 			}
 		case "started":
 			// A permit's handler writes nothing outside Beacon; after a restart it simply did not finish.
-			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() || s.Type == CommandPermit {
+			if s.Type == GmailSend && s.GmailDispatch.HistoryID == "" || s.Type == HubSpotDraft && s.HubSpotCloneAt.IsZero() || s.Type.PresenceApproved() {
 				r := Result{ConfirmedBy: "pre_dispatch", Error: GmailRestartBeforeDispatch}
 				if err := j.FailUnclaimed(s.ID, r, at); err != nil {
 					return err
@@ -644,9 +650,6 @@ func (j *Journal) newProposal(r Request, peer PeerLabel, at time.Time, placement
 	}
 	r.Params = cloneParams(r.Params)
 	if r.Type == ReviewLoop {
-		if peer.RunID != "" {
-			return Proposal{}, Refusal{Code: "forbidden"} // a supervised run cannot propose a loop (DEC-100)
-		}
 		r.Params = NormalizeReviewLoopParams(r.Params, time.UnixMilli(at.UnixMilli()).UTC())
 	}
 	if peer.Window != nil {
@@ -713,13 +716,16 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 	if j.isStopping() {
 		return Proposal{}, ErrStopping
 	}
-	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil {
+	if j.states[p.ID] != nil || p.Type == Run && j.runsByID[p.RunnerID] != nil || p.Type == WorkLoop && !validWorkLoopProposal(p) {
 		return Proposal{}, ErrTransition
 	}
 	if p.BeaconResume && (!validResumeProposal(p) || !j.resumeCandidate(j.runsByID[text(p.Params, "continue")])) {
 		return Proposal{}, ErrTransition
 	}
-	if p.Type == ReviewLoop && !validLoopProposal(p) {
+	if (p.Type == ReviewLoop || p.Type == GmailSend) && p.Peer.RunID != "" && j.workLoopJobs[p.Peer.RunID] == "" {
+		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-121, DEC-123)
+	}
+	if p.Type == ReviewLoop && !j.validLoopProposal(p) {
 		return Proposal{}, ErrTransition
 	}
 	if p.Type == ReviewLoop {
@@ -727,7 +733,7 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 		p.LoopRecords = slices.Contains(j.signalRecordActions, ReviewLoop)
 	}
 	p.LoopRun = j.proposingLoop(p.Peer)
-	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type == CommandPermit || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
+	p.SignalLocalOnly = p.Type == HubSpotDraft || p.Type == CommandPermit || p.Type == WorkLoop || p.Type.RequiresSignalRecordOptIn() && !slices.Contains(j.signalRecordActions, p.Type)
 	if p.WhenReady() {
 		p.SignalLocalOnly = !slices.Contains(j.signalRecordActions, MergeWhenReadyRecords)
 	}
@@ -830,6 +836,23 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 		}
 	}
 	return pending, nil
+}
+
+// ProposalsBy lists the views of proposals a supervised run made, in journal order. The work loop reads it
+// to wake itself when its own proposals end (DEC-116).
+func (j *Journal) ProposalsBy(runID string) []View {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if runID == "" {
+		return nil
+	}
+	var out []View
+	for _, s := range j.order {
+		if s.Peer.RunID == runID {
+			out = append(out, s.snapshot())
+		}
+	}
+	return out
 }
 
 // Expire updates the journal even with no client reading it. It also wakes waiters and delivery.
@@ -968,7 +991,8 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		if p.Loop != "" {
 			return nil, ErrTransition // a loop child is approved only through its loop (DEC-100)
 		}
-		if window && !p.WindowEligible() || (p.Type == Rules || p.Type == CommandPermit || p.WhenReady()) && len(credentialID) == 0 ||
+		if window && !p.WindowEligible() || (p.Type == Rules || p.Type.PresenceApproved() || p.WhenReady()) && len(credentialID) == 0 ||
+			p.Type == WorkLoop && (len(items) != 1 || len(batchChallenge) != 0) ||
 			p.Type == GmailSend && (!s.gmailReserved || len(credentialID) == 0 || len(items) != 1) ||
 			p.Type == HubSpotDraft && (!s.hubSpotReserved || len(credentialID) == 0 || len(items) != 1 || len(batchChallenge) != 0) {
 			return nil, ErrTransition
@@ -1399,6 +1423,12 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 	if e.Kind == "question_answer_asserted" || e.Kind == "playbook_confirm_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == ""
 	}
+	if e.Kind == workLoopMessageKind || e.Kind == workLoopMessageResultKind {
+		return j.foldWorkLoopMessage(e)
+	}
+	if e.Kind == workLoopJobKind {
+		return j.foldWorkLoopJob(e)
+	}
 	if e.Kind == "decision_asserted" {
 		return j.passkeys.active() && e.Seq == 0 && e.ID == "" && e.Nonce == "" && decisionAssertionKind(e.Note)
 	}
@@ -1463,22 +1493,24 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			e.Proposal.Status != "pending" || e.Proposal.Version != 1 || e.Proposal.Slack != nil && !e.Proposal.Slack.valid(e.Proposal.Request) {
 			return false
 		}
-		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) || e.Proposal.Peer.RunID != "") {
+		if (e.Proposal.Type == GmailSend || e.Proposal.Gmail != nil) && (!e.Proposal.Gmail.valid(e.Proposal.Request, true) ||
+			e.Proposal.Peer.RunID != "" && j.workLoopJobs[e.Proposal.Peer.RunID] == "") {
 			return false
 		}
 		if (e.Proposal.Type == HubSpotDraft || e.Proposal.HubSpot != nil) && (!e.Proposal.HubSpot.valid(e.Proposal.Request) || e.Proposal.Peer.RunID != "" || !e.Proposal.SignalLocalOnly) {
 			return false
 		}
-		if e.Proposal.Type == CommandPermit && (!e.Proposal.SignalLocalOnly || e.Proposal.loopLinked()) {
+		if e.Proposal.Type == CommandPermit && (!e.Proposal.SignalLocalOnly || e.Proposal.loopLinked()) ||
+			e.Proposal.Type == WorkLoop && (!e.Proposal.SignalLocalOnly || !validWorkLoopProposal(*e.Proposal)) {
 			return false
 		}
 		if e.Proposal.loopLinked() && e.Proposal.SignalLocalOnly == e.Proposal.LoopRecords ||
 			!e.Proposal.loopLinked() && e.Proposal.LoopRecords ||
-			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && e.Proposal.Type != CommandPermit && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
+			e.Proposal.SignalLocalOnly && !e.Proposal.loopLinked() && e.Proposal.Type != HubSpotDraft && !e.Proposal.Type.PresenceApproved() && !e.Proposal.WhenReady() && !e.Proposal.Type.RequiresSignalRecordOptIn() ||
 			e.Proposal.WhenReady() && (!validMergeDeadline(*e.Proposal) || e.Proposal.Type.CheckParams(e.Proposal.Params) != nil) {
 			return false
 		}
-		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !validLoopProposal(*e.Proposal) ||
+		if e.Proposal.LoopRun != j.proposingLoop(e.Proposal.Peer) || e.Proposal.Type == ReviewLoop && !j.validLoopProposal(*e.Proposal) ||
 			!j.foldLoopChild(e.Proposal) {
 			return false
 		}
@@ -1517,6 +1549,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if e.ClickWindow != 0 && (e.Kind != "approved" || !j.clickWindowOpen(e.ClickWindow, time.UnixMilli(e.At))) {
 			return false
 		}
+		// Approve-all allows only a permit proposed after it opened (DEC-124).
+		if e.WindowAuto && (e.ClickWindow == 0 || s == nil || s.ProposedAt.Before(j.window.openedAt.Truncate(time.Millisecond))) {
+			return false
+		}
 		if s == nil || !foldTransition(s, e) {
 			return false
 		}
@@ -1536,7 +1572,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			s.DeclineNote = e.Note
 		}
 		if e.Kind == "approved" {
-			s.ClickWindow = e.ClickWindow
+			s.ClickWindow, s.WindowAuto = e.ClickWindow, e.WindowAuto
+			if e.WindowAuto {
+				j.windowPermits = append(j.windowPermits, time.UnixMilli(e.At))
+			}
 		}
 		if s.Type == ReviewLoop {
 			switch e.Kind {
@@ -1688,7 +1727,9 @@ func foldTransition(s *proposalState, e frame) bool {
 	case "approved":
 		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) ||
-			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) ||
+			s.Type == CommandPermit && ((len(e.CredentialID) == 0) != e.WindowAuto || e.WindowSeq != 0) ||
+			e.WindowAuto && (s.Type != CommandPermit || e.ClickWindow == 0) ||
+			s.Type == WorkLoop && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 || e.ClickWindow != 0) ||
 			e.ClickWindow != 0 && (s.Type != CommandPermit || len(e.BatchChallenge) != 0) {
 			return false
 		}
@@ -1727,7 +1768,8 @@ func foldTransition(s *proposalState, e frame) bool {
 			}
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
-		s.asserted = len(e.CredentialID) != 0
+		// A permit approve-all allowed starts like an asserted one: the window's opening was the assertion (DEC-124).
+		s.asserted = len(e.CredentialID) != 0 || e.WindowAuto
 		s.WindowSequence = e.WindowSeq
 		return true
 	case "withdrawn":

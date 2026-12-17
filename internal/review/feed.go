@@ -137,6 +137,9 @@ func makeFeedRow(item approval.IncomingItem, at time.Time, githubOrigin string) 
 		run := formatRun(*item.Run, at)
 		row.Run = &run
 	}
+	if item.Permit != nil {
+		_, row.Reason = commandSummary(item.Permit)
+	}
 	if item.Queued {
 		row.State = "Approved · queued: checkout in use"
 	}
@@ -189,6 +192,10 @@ func incomingTitle(item approval.IncomingItem) string {
 	}
 	if item.Type == approval.Run && item.Run == nil && item.ProposedCheckout != "" {
 		return "Run an agent · " + item.ProposedCheckout
+	}
+	if item.Permit != nil {
+		title, _ := commandSummary(item.Permit)
+		return summaryText(title)
 	}
 	return actionName(item.Type)
 }

@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -113,6 +114,20 @@ func TestCommandPermitIsApprovedWithoutTheVault(t *testing.T) {
 		if v.Status != "approved" {
 			t.Fatalf("%s is %s", id, v.Status)
 		}
+	}
+	// Answered permits leave Needs you; Incoming names each command, without the gate's "holding" text.
+	home := s.request("GET", "/", nil)
+	home.AddCookie(cookie)
+	w := request(s, home)
+	expectStatus(t, w, http.StatusOK)
+	body := w.Body.String()
+	for _, want := range []string{"Allow a command · gh pr merge", "12 · --repo o/r · --squash · in /work/repo", "Allow a command · gh pr close", "3 · in /work/repo"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("Incoming lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "is holding this command") {
+		t.Fatal("Incoming still says the gate is holding an answered command")
 	}
 }
 
@@ -289,4 +304,20 @@ func TestCommandPermitClickUnderAnOpenWindow(t *testing.T) {
 	// A Slack post can never be allowed by this route.
 	post := addPost(t, s)
 	windowForm(t, s, opener, "/permit/allow", url.Values{"id": {post.ID}}, http.StatusConflict)
+	// A permit proposed after the window opened can be allowed by approve-all itself (DEC-124).
+	auto, err := j.Add(approval.Request{Type: approval.CommandPermit, Agent: "opencode-build", Reason: "held", Params: approval.Object{
+		"program": "gh", "subcommand": []any{"pr", "close"}, "arguments": []any{"3"}, "options": []any{}, "as_written": "gh pr close 3", "cwd": "/work/repo",
+	}}, approval.PeerLabel{RunID: "run_01m6a6ft00e81840g2081040g3"}, at)
+	must(t, err)
+	resolved, err := s.actions.Resolve(t.Context(), auto)
+	must(t, err)
+	f, err := resolved.Freeze(auto, "")
+	must(t, err)
+	must(t, j.ApprovePermitUnderWindow(f, w.Sequence, at))
+	page = getPage(t, s, opener, "/p/"+auto.ID)
+	assertContains(t, page, "Allowed once by approve-all, with no click.")
+	if strings.Contains(page, "by a click while approve-all") {
+		t.Fatal("an approve-all permit is described as clicked")
+	}
+	assertContains(t, getPage(t, s, opener, fmt.Sprintf("/?window=%d", w.Sequence)), "Allow a command · gh pr close")
 }

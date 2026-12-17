@@ -12,8 +12,12 @@ Before OpenCode runs a shell tool call, it calls the plugin's permission `evalua
 1. **Parses the command.** It unwraps leading assignments, wrappers (`env`, `sudo`, `command`, `exec`, `nohup`,
    `time`, `nice`, `timeout`, `xargs`, `caffeinate`, `doas`, `watch`, `stdbuf`, `unbuffer`), absolute paths,
    `sh -c` and `bash -c` strings, `eval`, `find -exec`, chains, pipes, subshells, and command and process
-   substitution. For each command it finds the program's base name, up to three subcommand words, its options
-   (`--repo X`, `--repo=X`, `-R X`, grouped short flags) and its positional arguments. Code an interpreter or shell
+   substitution. A here-document's body is data, not commands, unless a shell reads it (`bash <<EOF`), when it is
+   parsed as commands, or an interpreter does (`python3 <<EOF`), when it is held as code if it names a caught
+   program. A body whose closing line is missing is parsed as commands. For each command it finds the program's base name, up to three subcommand words, its options
+   (`--repo X`, `--repo=X`, `-R X`, grouped short flags) and its positional arguments. An option followed by a
+   word takes it as its value, unless the catch list names the option in the program's `flags` (as it does for
+   `git push -u` and `--force`). Code an interpreter or shell
    runs from an argument or standard input (`python3 -c`, `node -e`, `osascript`, `… | bash`) is held as a whole
    if it names a program on the catch list.
 2. **Checks the catch list** in [`catch.json`](../integrations/opencode-gate/catch.json): `gh`, `aws`, `acli`,
@@ -41,18 +45,26 @@ proposals it was waiting on.
 A `command.permit` is a local action (DEC-112). It performs nothing outside Beacon and releases no credential:
 executed means the person allowed the gate to run that one command in the session holding it.
 
-- **Needs you** shows "Allow a command · gh pr merge" with the arguments, options and folder on one line. The
+- **Needs you**, and **Incoming** once answered, show "Allow a command · gh pr merge" with the arguments, options
+  and folder on one line. The
   review shows the program and subcommand, then one line per argument and option (a flag shows as `(on)`), the
   folder, and the command as written, all escaped as untrusted text. An embedded command shows the code it runs.
 - **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
   presence assertion: no PRF and no write vault, as for question answers. Up to ten permits can share one
-  assertion, but a permit never shares a batch with another type, which needs the vault. Permits never start
-  by standing dispatch.
+  assertion, but a permit never shares a batch with another type, which needs the vault.
+- **Approve-all allows commands** (DEC-124). While an approve-all window is open, Beacon allows each permit
+  proposed after the window opened, from any agent, including runs Beacon started and the work loop, with no
+  click. The journal records the approval with the window and `window_auto`, and no credential; on replay it
+  accepts it only if that window was open then and the permit was proposed after it opened. Approve-all allows at
+  most 30 permits a minute and 600 an hour; the rest wait for you as below, and the window stays open. Permits
+  pending before the window opened still wait (the window's opening sheet can include them). Incoming lists these
+  permits with the window's dispatches.
 - **Allow once with a click** is offered while an approve-all window is open, only in a passkey session whose
   latest assertion was made in that window, at or after it opened (the bar **Try again** uses). A `beacon open`
   session never qualifies. The journal records the approval with the session's passkey credential and the window
   (`click_window`), checks the window is still open, and on replay accepts it only if that window was open then.
-  The click covers one permit; it is not standing dispatch and does not count toward the window's start limits.
+  The click covers one permit, for a permit approve-all does not allow by itself (one pending before the window
+  opened, or over its permit limits). It does not count toward the window's start limits.
 - **Allow commands like this…** on a single permit's review shows the rule it would save: the same program and
   subcommand with these options in any order. Scope options (`--repo`, `-R`, `--region`, `--profile`,
   `--cluster`, `--namespace`, `-n`, `--context`, `--host`, `-h`, `--site`) keep their values; the others may be
@@ -74,15 +86,18 @@ executed means the person allowed the gate to run that one command in the sessio
 
 ## Install
 
-Add the plugin's directory to OpenCode's configuration (`~/.config/opencode/opencode.json` for every session,
-or the configuration a driver passes in `OPENCODE_CONFIG`):
+Beacon writes the gate it was built with, and an OpenCode configuration that loads it, before every `agent.run`
+and the [work loop](work-loop.md#the-loops-environment): those sessions need no setup. For other sessions, such as
+your own interactive OpenCode, add the plugin's directory to OpenCode's configuration
+(`~/.config/opencode/opencode.json`, or a file named in `OPENCODE_CONFIG`):
 
 ```json
 { "plugins": ["/absolute/path/to/beacon/integrations/opencode-gate"] }
 ```
 
 The plugin calls `~/.local/bin/beacon`, or `beacon` on `PATH` if that is missing. `BEACON_BIN` in OpenCode's own
-environment overrides both; a shell command the agent runs cannot change it.
+environment overrides both, and `BEACON_STATE_DIR` names a state directory other than the default; Beacon sets
+both for the sessions it starts. A shell command the agent runs cannot change them.
 
 ## Command rules
 

@@ -18,6 +18,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/opencodeserver"
 	"github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/review"
 	"github.com/CrossTerra/beacon/internal/supervisor"
@@ -52,6 +53,10 @@ type Options struct {
 	ProviderTransport func([]string) http.RoundTripper
 	BeaconBuild       approval.BeaconBuild
 	CollectorPeer     *CollectorPeer
+	// Test seams for fixture runs: the account runs get instead of the service user's, and the Beacon
+	// executable the gate and beacon mcp run instead of this process's.
+	RunAccount       *actionexec.RunAccount
+	BeaconExecutable string
 }
 
 type diagnosticWriter struct {
@@ -148,6 +153,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	j.SetSignalRecordActions(configured.SignalRecordActions)
 	var runs *actionexec.RunHandler
+	var workLoop *actionexec.WorkLoopHandler
 	var runFailed <-chan error
 	openCodeUnavailable := func(err error) bool {
 		var reason error
@@ -179,9 +185,21 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return err
 		}
 		if runSettings != nil {
-			runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
+			if opts.RunAccount != nil {
+				runs, err = actionexec.NewRunHandlerFor(ctx, *runSettings, opts.StateDir, j, sup, opts.Now, *opts.RunAccount)
+			} else {
+				runs, err = actionexec.NewRunHandler(ctx, *runSettings, opts.StateDir, j, sup, opts.Now)
+			}
 			if err == nil {
 				runFailed = runs.Failed()
+				beacon := opts.BeaconExecutable
+				if beacon == "" {
+					beacon = beaconExecutable()
+				}
+				if beacon != "" {
+					runs.UseBeaconConfig(opts.StateDir, beacon)
+					workLoop = actionexec.NewWorkLoopHandler(runs, opts.StateDir, beacon, opts.Now)
+				}
 			} else if !openCodeUnavailable(err) {
 				return err
 			}
@@ -281,7 +299,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		peer.start(ctx, opts.StateDir, s.Origin, s.Person)
 		policy := peer.policy()
 		read := s.QuestionReader(opts.StateDir)
-		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer}
+		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer,
+			now: make(chan struct{}, 1)}
+		if workLoop != nil {
+			questions.ended = workLoop.QuestionEnded // the loop hears when its questions are answered (DEC-126)
+		}
 		desk.SetQuestions(questions.snapshot)
 		send := s.QuestionSender(opts.StateDir)
 		desk.SetQuestionAnswers(func(ctx context.Context, f approval.FrozenQuestionAnswer, credential []byte, at time.Time) approval.QuestionSendResult {
@@ -325,6 +347,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	windowHandlers := len(handlers) != 0 || runs != nil
 	if permits, err := actionexec.NewCommandPermitHandler(opts.Now); err == nil {
 		handlers[approval.CommandPermit] = permits
+	}
+	if workLoop != nil {
+		// Only Beacon proposes the work loop, from its page; the socket never takes the type.
+		handlers[approval.WorkLoop] = workLoop
 	}
 	if runs != nil {
 		handlers[approval.Run] = runs
@@ -370,6 +396,20 @@ func Run(ctx context.Context, opts Options) (err error) {
 		windowProposed = func(string) { wakeWindow() }
 		if runs != nil {
 			controls.CanStopRun, controls.StopRun = runs.CanStop, runs.Stop
+			if workLoop != nil {
+				controls.WorkLoop = func() review.WorkLoopView { return workLoopView(workLoop.Status()) }
+				controls.StartWorkLoop = func() (string, error) {
+					p, err := workLoop.Propose(j)
+					return p.ID, err
+				}
+				controls.StopWorkLoop = workLoop.Stop
+				controls.RecordWorkLoopMessage = j.RecordWorkLoopMessage
+				controls.SendWorkLoopMessage = func(session, text, delivery string) error {
+					err := workLoop.Send(session, text, opencodeserver.Delivery(delivery))
+					_ = j.RecordWorkLoopMessageResult(err == nil, opts.Now())
+					return err
+				}
+			}
 			controls.RunModels = runModels
 			for _, c := range runSettings.Checkouts {
 				controls.Checkouts = append(controls.Checkouts, review.Checkout{Name: c.Name, Path: c.Path})
@@ -422,8 +462,19 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
 		}
+		if kind == approval.CommandPermit {
+			wakeWindow() // approve-all may allow it (DEC-124)
+		}
 	}
-	socketOpts := actsocket.Options{Origin: opts.Origin,
+	questionAsked := func(run, id string) {
+		if questions != nil {
+			questions.checkNow() // show it in Beacon without waiting for the next poll
+		}
+		if workLoop != nil {
+			workLoop.QuestionAsked(run, id)
+		}
+	}
+	socketOpts := actsocket.Options{Origin: opts.Origin, QuestionAsked: questionAsked,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,

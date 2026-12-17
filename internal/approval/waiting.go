@@ -15,7 +15,10 @@ func (j *Journal) windowSummary() ApprovalWindowStatus {
 	return ApprovalWindowStatus{}
 }
 
-func (j *Journal) awaitingPasskey(s *proposalState, steady time.Time) bool {
+func (j *Journal) awaitingPasskey(s *proposalState, at, steady time.Time) bool {
+	if j.windowCoversPermit(s, at) && !j.windowPermitsFull(at) {
+		return false // approve-all allows it shortly, with no click (DEC-124)
+	}
 	w := j.windowStatus(s, steady)
 	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit && w.NotReady != WindowCheckoutBusy)
 }
@@ -33,7 +36,7 @@ func (j *Journal) ActionStatus(id string, at time.Time) (View, ApprovalWindowSta
 	if s == nil {
 		return View{}, ApprovalWindowStatus{}, false, nil, ErrNotFound
 	}
-	return j.view(s), j.windowSummary(), j.awaitingPasskey(s, steady), j.changed, nil
+	return j.view(s), j.windowSummary(), j.awaitingPasskey(s, at, steady), j.changed, nil
 }
 
 // ActionStatusEntry is one proposal in an ActionStatuses read. Err is ErrNotFound for an unknown ID.
@@ -62,7 +65,7 @@ func (j *Journal) ActionStatuses(ids []string, at time.Time) ([]ActionStatusEntr
 			out[i].Err = ErrNotFound
 			continue
 		}
-		out[i] = ActionStatusEntry{View: j.view(s), Passkey: j.awaitingPasskey(s, steady)}
+		out[i] = ActionStatusEntry{View: j.view(s), Passkey: j.awaitingPasskey(s, at, steady)}
 	}
 	return out, j.windowSummary(), j.changed
 }
@@ -100,7 +103,7 @@ func (j *Journal) Attention(at time.Time) (ApprovalAttention, <-chan struct{}, e
 	}
 	for _, s := range ordered(j.active) {
 		if s.IndividuallyApprovable() {
-			out.Pending = append(out.Pending, PendingReview{s.ID, s.Type, s.Status, s.ProposedAt, j.awaitingPasskey(s, steady)})
+			out.Pending = append(out.Pending, PendingReview{s.ID, s.Type, s.Status, s.ProposedAt, j.awaitingPasskey(s, at, steady)})
 		}
 	}
 	return out, j.changed, nil

@@ -244,7 +244,9 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	ctx, cancel := context.WithDeadlineCause(parent, deadline, errFreezeDeadline)
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
-	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you", presence: permits != 0}
+	// Command permits and the work loop's start are approved with a presence assertion (DEC-112, DEC-113).
+	presence := permits != 0 || len(proposals) == 1 && proposals[0].Type.PresenceApproved()
+	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you", presence: presence}
 	like := r.PostForm.Get("like") == "1"
 	if like && (len(proposals) != 1 || permits != 1 || s.actions.SaveCommandRule == nil) {
 		http.Error(w, "Only one command can be allowed like this at a time", http.StatusBadRequest)
@@ -343,7 +345,9 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 		return
 	}
 	page := ceremonyPage{Action: "/approve", Title: "Approve these frozen actions", Button: "Approve with passkey", Cards: cards}
-	if item.presence {
+	if item.presence && permits == 0 {
+		page.Title, page.Button = "Start the work loop", "Start with passkey"
+	} else if item.presence {
 		page.Title, page.Button = "Allow these commands once", "Allow with passkey"
 		if len(cards) == 1 {
 			page.Title = "Allow this command once"

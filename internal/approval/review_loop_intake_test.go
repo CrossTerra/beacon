@@ -381,8 +381,13 @@ func TestLoopMarkedProposalsNeverWindowed(t *testing.T) {
 	if marked.LoopRun != loop.ID || other.LoopRun != "" {
 		t.Fatalf("mark = %q, %q", marked.LoopRun, other.LoopRun)
 	}
-	if marked.WindowEligible() || marked.BatchEligible() || !other.BatchEligible() {
+	// Neither joins a batch: the loop's mark keeps marked out, and any supervised run's proposal needs its
+	// own approval (DEC-115).
+	if marked.WindowEligible() || marked.BatchEligible() || other.BatchEligible() {
 		t.Fatal("eligibility does not follow the mark")
+	}
+	if loose, err := j.Add(mergeRequest(), PeerLabel{}, t0); err != nil || !loose.BatchEligible() {
+		t.Fatalf("an unattributed merge cannot batch: %v", err)
 	}
 	freeze := func(p Proposal) Frozen {
 		f, err := Freeze(p, Binding{Origin: "https://api.github.com", Account: "github:user:1", Destination: Object{"repository_id": int64(1), "pr": int64(140), "base": "main"}}, "")

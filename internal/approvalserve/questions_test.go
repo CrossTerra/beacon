@@ -191,3 +191,49 @@ func TestClosedQuestionDoesNotReappearFromInFlightPoll(t *testing.T) {
 		t.Fatal("mutated shared snapshot")
 	}
 }
+
+// The poller says when a question leaves the inbox, only from a successful read or an answer here, and reads
+// again at once when asked (DEC-126).
+func TestQuestionPollerReportsEndedQuestionsAndChecksNow(t *testing.T) {
+	a, b := approval.OpenQuestion{ID: "first"}, approval.OpenQuestion{ID: "second"}
+	var next []approval.OpenQuestion
+	var nextErr error
+	var ended []string
+	reads := make(chan struct{}, 10)
+	p := &questionPoller{
+		read: func(context.Context) ([]approval.OpenQuestion, error) {
+			reads <- struct{}{}
+			return next, nextErr
+		},
+		ended: func(id string) { ended = append(ended, id) },
+		now:   make(chan struct{}, 1),
+	}
+	step := func(result []approval.OpenQuestion, err error, want string) {
+		t.Helper()
+		next, nextErr = result, err
+		p.refresh(t.Context())
+		<-reads
+		if got := strings.Join(ended, ","); got != want {
+			t.Fatalf("ended %q, want %q", got, want)
+		}
+	}
+	step([]approval.OpenQuestion{a, b}, nil, "")
+	step(nil, errors.New("unavailable"), "") // an unavailable inbox ends nothing
+	step([]approval.OpenQuestion{b}, nil, "first")
+	p.remove("second") // answered here
+	if got := strings.Join(ended, ","); got != "first,second" {
+		t.Fatalf("an answer here was not reported: %q", got)
+	}
+	// checkNow wakes the polling loop before its interval.
+	next, nextErr = nil, nil
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = p.run(ctx) }()
+	<-reads // the first read at start
+	p.checkNow()
+	select {
+	case <-reads:
+	case <-time.After(5 * time.Second):
+		t.Fatal("checkNow did not read again")
+	}
+}

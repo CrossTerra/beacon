@@ -200,7 +200,8 @@ merge. Never re-propose after a refusal, moved head or unclear outcome without a
 read alone never schedules or authorizes a merge.
 
 These local tools work even if Signal is unavailable, as long as the local review service is running. A supervised
-run keeps the socket's scoped access and cannot read PR gates or propose Gmail sends or rules edits. See [the tool reference](commands.md#beacon-mcp).
+run keeps the socket's scoped access and cannot read PR gates or propose rules edits, or Gmail sends unless it is
+the [work loop](work-loop.md) (DEC-123). See [the tool reference](commands.md#beacon-mcp).
 
 ## What an assistant may run
 

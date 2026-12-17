@@ -33,6 +33,9 @@ type RunHandler struct {
 	name     string
 	env      []string
 	localBin string // present only if its whole directory chain was vetted
+	// state and beacon, once set, give every run Beacon's OpenCode configuration: the gate and one
+	// beacon mcp server (DEC-113).
+	state, beacon string
 
 	mu       sync.Mutex
 	claims   map[string]*runClaim // by directory identity, not by setting name
@@ -54,7 +57,20 @@ type runClaim struct {
 
 func NewRunHandler(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time) (*RunHandler, error) {
 	u, err := user.Current()
-	if err != nil || u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
+	if err != nil {
+		return nil, errors.New("could not identify the local run account")
+	}
+	return NewRunHandlerFor(ctx, s, state, j, sup, now, RunAccount{Username: u.Username, Home: u.HomeDir})
+}
+
+// RunAccount is the user name and home directory runs get.
+type RunAccount struct{ Username, Home string }
+
+// NewRunHandlerFor gives runs the named account's home instead of the service user's. The service uses
+// NewRunHandler; fixtures use this so runs never read the person's own configuration.
+func NewRunHandlerFor(ctx context.Context, s RunSettings, state string, j *approval.Journal, sup *supervisor.Supervisor, now func() time.Time, a RunAccount) (*RunHandler, error) {
+	u := struct{ Username, HomeDir string }{a.Username, a.Home}
+	if u.Username == "" || !absolutePath(u.HomeDir) || strings.ContainsRune(u.HomeDir, ':') {
 		return nil, errors.New("could not identify the local run account")
 	}
 	osName := runtime.GOOS
@@ -533,6 +549,9 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 		return err
 	}
 	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, session, c.pin)
+	if errors.Is(err, ErrLoginShell) {
+		return fail(ErrLoginShell.Code)
+	}
 	if err != nil {
 		return fail("launch_failed")
 	}
@@ -600,9 +619,42 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 	return j.RecordRunner(v.ID, approval.RunnerEvent{Kind: approval.RunnerWorking}, h.now())
 }
 
+// UseBeaconConfig gives every later run the OpenCode configuration Beacon writes in state, with the gate
+// calling this Beacon executable (DEC-113). Call before serving.
+func (h *RunHandler) UseBeaconConfig(state, beacon string) { h.state, h.beacon = state, beacon }
+
+// environment is what a launched agent starts with: the fixed run environment or, with login_shell set, the
+// person's login shell environment with the configured path entries and OpenCode's directory added (DEC-125).
+func (h *RunHandler) environment(ctx context.Context) ([]string, error) {
+	if h.settings.LoginShell == "" {
+		return slices.Clone(h.env), nil
+	}
+	env, err := LoginShellEnv(ctx, h.settings.LoginShell, h.home(), h.name)
+	if err != nil {
+		return nil, ErrLoginShell
+	}
+	extra := append(slices.Clone(h.settings.Path), filepath.Dir(h.settings.Opencode))
+	if h.localBin != "" {
+		extra = append(extra, h.localBin)
+	}
+	return withPath(env, extra...), nil
+}
+
 func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *supervisor.Directory) (supervisor.Command, error) {
 	if err := approval.PrivateDir(h.dir); err != nil {
 		return supervisor.Command{}, err
+	}
+	env, err := h.environment(h.parent)
+	if err != nil {
+		return supervisor.Command{}, err
+	}
+	if h.beacon != "" {
+		// A run whose gate cannot be written does not start: the gate fails closed (DEC-112).
+		extra, err := WriteOpenCodeConfig(h.state, h.beacon)
+		if err != nil {
+			return supervisor.Command{}, err
+		}
+		env = append(env, extra...)
 	}
 	dir := filepath.Join(h.dir, id)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -624,7 +676,7 @@ func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *sup
 	}
 	return supervisor.Command{Path: h.settings.Opencode, Args: args, CheckExecutable: true, TrustedPath: h.localBin,
 		ExtraPath: h.settings.Path,
-		Env:       h.env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
+		Env:       env, Dir: pin, Branch: branch, Input: []byte(prompt), Output: &supervisor.OutputFiles{Stdout: out, Stderr: stderr}}, nil
 }
 
 // RecoverRunFiles deletes temporary input left by a crash. Call under instance.lock, after the

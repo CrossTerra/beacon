@@ -27,6 +27,9 @@ const actUsage = `usage: beacon act [--state-dir DIR] types
        beacon act [--state-dir DIR] resume-delivery
        beacon act [--state-dir DIR] window-peer
        beacon act [--state-dir DIR] command-check < COMMAND.json
+
+REQUEST.json is one object: {"type", "params", "reason", "agent": {"name", "session"?},
+"context"?: {"subject"}, "approval_required"?}. Run types for each type's params.
 `
 
 const (

@@ -210,7 +210,8 @@ func (d *dispatcher) saveTokens(save func() error) error {
 // submit commits one passkey approval. pins holds the review's checkout pins in item order;
 // a batch of Beacon's resume runs has one per run (DEC-89).
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []review.ApprovalPin) error {
-	// Command permits, alone or in a batch of permits, are approved without the write vault (DEC-112).
+	// Command permits, alone or in a batch of permits, and the work loop's start are approved without the
+	// write vault (DEC-112, DEC-113).
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 && len(key) != 0 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -254,7 +255,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			return err
 		}
 		if !v.Approvable() || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() ||
-			(len(key) == 0) != (v.Type == approval.CommandPermit) {
+			(len(key) == 0) != v.Type.PresenceApproved() {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]
