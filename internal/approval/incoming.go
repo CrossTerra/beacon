@@ -140,6 +140,9 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 		if s.Type == CommandPermit {
 			// The gate's fixed reason says it is holding the command, which is wrong once answered.
 			item.Permit, item.Reason = cloneParams(s.Params), ""
+			if s.WindowAuto {
+				item.WindowSequence = s.ClickWindow // listed with approve-all's dispatches (DEC-123)
+			}
 		}
 		if s.Type != Rules {
 			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)

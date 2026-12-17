@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -304,4 +305,20 @@ func TestCommandPermitClickUnderAnOpenWindow(t *testing.T) {
 	// A Slack post can never be allowed by this route.
 	post := addPost(t, s)
 	windowForm(t, s, opener, "/permit/allow", url.Values{"id": {post.ID}}, http.StatusConflict)
+	// A permit proposed after the window opened can be allowed by approve-all itself (DEC-123).
+	auto, err := j.Add(approval.Request{Type: approval.CommandPermit, Agent: "opencode-build", Reason: "held", Params: approval.Object{
+		"program": "gh", "subcommand": []any{"pr", "close"}, "arguments": []any{"3"}, "options": []any{}, "as_written": "gh pr close 3", "cwd": "/work/repo",
+	}}, approval.PeerLabel{RunID: "run_01m6a6ft00e81840g2081040g3"}, at)
+	must(t, err)
+	resolved, err := s.actions.Resolve(t.Context(), auto)
+	must(t, err)
+	f, err := resolved.Freeze(auto, "")
+	must(t, err)
+	must(t, j.ApprovePermitUnderWindow(f, w.Sequence, at))
+	page = getPage(t, s, opener, "/p/"+auto.ID)
+	assertContains(t, page, "Allowed once by approve-all, with no click.")
+	if strings.Contains(page, "by a click while approve-all") {
+		t.Fatal("an approve-all permit is described as clicked")
+	}
+	assertContains(t, getPage(t, s, opener, fmt.Sprintf("/?window=%d", w.Sequence)), "Allow a command · gh pr close")
 }

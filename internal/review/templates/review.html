@@ -320,7 +320,7 @@
   {{end}}
 </details>
 {{if .UnderWindow}}<p>Approved by approve-all.</p>{{end}}
-{{if .ClickWindow}}<p>Allowed once by a click while approve-all was open.</p>{{end}}
+{{if .WindowAuto}}<p>Allowed once by approve-all, with no click.</p>{{else if .ClickWindow}}<p>Allowed once by a click while approve-all was open.</p>{{end}}
 {{end}}
 
 {{define "proposal-controls"}}

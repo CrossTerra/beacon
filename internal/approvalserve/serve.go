@@ -458,6 +458,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
 		}
+		if kind == approval.CommandPermit {
+			wakeWindow() // approve-all may allow it (DEC-123)
+		}
 	}
 	socketOpts := actsocket.Options{Origin: opts.Origin,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,

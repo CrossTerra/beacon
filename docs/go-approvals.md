@@ -1510,6 +1510,9 @@ join a batch or the opening sheet, or start under an open window. Without a wind
 applies, including ordinary batches for eligible merges and Slack posts. Runs Beacon proposes to
 [resume after a restart](#resume-interrupted-runs) are never covered or listed in the opening sheet. Gmail sends, local rules changes,
 playbook claims and draft decisions, restriction confirmations and questions are never covered.
+[Command permits](opencode-gate.md#answering-a-permit) proposed while a window is open are allowed without a
+click, from any agent, including runs Beacon started and the work loop, up to 30 a minute and 600 an hour; they
+never count toward or end the window's start limits (DEC-123).
 There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
 A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).

@@ -44,7 +44,8 @@ Slack posts can share one batch assertion, unless a supervised run proposed them
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
 Applying a rules proposal or confirming a playbook claim always needs its own assertion. A
 [command permit](opencode-gate.md#answering-a-permit) needs a presence assertion over its hash, alone or in a batch of
-permits only; it is never covered by approve-all.
+permits only, or an open approve-all window allows it without a click if it was proposed after the window opened
+(DEC-123).
 
 A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
 recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
@@ -152,8 +153,11 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   review asks for a presence assertion with user verification, without PRF, and the
   [dispatcher](../internal/approvalserve/dispatch.go) accepts an approval without a vault key only when every item
   is a permit, and refuses a permit with one. Permits batch only with each other, in review, the dispatcher and
-  the journal, including on replay. They are never window-eligible and never sent to Signal. While a window is
-  open, one permit can also be allowed by a click from a passkey session asserted in that window at or after it
+  the journal, including on replay. They are never sent to Signal. While a window is open, Beacon allows each
+  permit proposed after it opened, from any peer including supervised runs, with no click, at most 30 a minute
+  and 600 an hour, without counting toward or ending the window's start limits
+  ([`ApprovePermitUnderWindow`](../internal/approval/command_window.go), DEC-123). This lets any agent run any
+  caught command while you have approve-all on. Otherwise one permit can also be allowed by a click from a passkey session asserted in that window at or after it
   opened ([`permitClickWindow`](../internal/review/command.go)); the journal checks the window again and records
   it ([`ApprovePermitByClick`](../internal/approval/command_click.go)). A `beacon open` session, which any
   same-user socket peer can mint, cannot click. A rule saved with "Allow commands like this" lasts beyond any

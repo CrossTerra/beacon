@@ -70,8 +70,10 @@ type frame struct {
 	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
 	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
 	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
-	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-111).
+	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-111),
+	// or, with WindowAuto, allowed by the window itself, with no click (DEC-123).
 	ClickWindow int64 `json:"click_window,omitempty"`
+	WindowAuto  bool  `json:"window_auto,omitempty"`
 	// Interrupted marks a loop run's failure recorded after the service began shutting down: the
 	// shutdown caused it, and replay keeps that classification.
 	Interrupted bool `json:"interrupted,omitempty"`
@@ -106,6 +108,8 @@ type View struct {
 	DeclineNote string `json:"-"`
 	// ClickWindow is the approve-all window a permit was allowed under by a click, for display.
 	ClickWindow int64 `json:"-"`
+	// WindowAuto marks a permit the open approve-all window allowed without a click (DEC-123).
+	WindowAuto bool `json:"-"`
 }
 
 type proposalState struct {
@@ -166,6 +170,7 @@ type Journal struct {
 	runStarts               runStartHistory
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
+	windowPermits           []time.Time // when approve-all allowed each permit, for its own limits (DEC-123)
 	windowRetryLimit        time.Duration
 	gmailReservations       []int64
 	hubSpotReservations     []int64
@@ -1531,6 +1536,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 		if e.ClickWindow != 0 && (e.Kind != "approved" || !j.clickWindowOpen(e.ClickWindow, time.UnixMilli(e.At))) {
 			return false
 		}
+		// Approve-all allows only a permit proposed after it opened (DEC-123).
+		if e.WindowAuto && (e.ClickWindow == 0 || s == nil || s.ProposedAt.Before(j.window.openedAt.Truncate(time.Millisecond))) {
+			return false
+		}
 		if s == nil || !foldTransition(s, e) {
 			return false
 		}
@@ -1549,7 +1558,10 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			s.DeclineNote = e.Note
 		}
 		if e.Kind == "approved" {
-			s.ClickWindow = e.ClickWindow
+			s.ClickWindow, s.WindowAuto = e.ClickWindow, e.WindowAuto
+			if e.WindowAuto {
+				j.windowPermits = append(j.windowPermits, time.UnixMilli(e.At))
+			}
 		}
 		if s.Type == ReviewLoop {
 			switch e.Kind {
@@ -1701,7 +1713,8 @@ func foldTransition(s *proposalState, e frame) bool {
 	case "approved":
 		if !s.Approvable() || e.Frozen == nil || e.Frozen.ID != s.ID || e.Frozen.Version != s.Version ||
 			!e.Frozen.MergeEvidence.valid(s.Type) || s.Type == Rules && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0) ||
-			s.Type == CommandPermit && (len(e.CredentialID) == 0 || e.WindowSeq != 0) ||
+			s.Type == CommandPermit && ((len(e.CredentialID) == 0) != e.WindowAuto || e.WindowSeq != 0) ||
+			e.WindowAuto && (s.Type != CommandPermit || e.ClickWindow == 0) ||
 			s.Type == WorkLoop && (len(e.CredentialID) == 0 || len(e.BatchChallenge) != 0 || e.WindowSeq != 0 || e.ClickWindow != 0) ||
 			e.ClickWindow != 0 && (s.Type != CommandPermit || len(e.BatchChallenge) != 0) {
 			return false
@@ -1741,7 +1754,8 @@ func foldTransition(s *proposalState, e frame) bool {
 			}
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
-		s.asserted = len(e.CredentialID) != 0
+		// A permit approve-all allowed starts like an asserted one: the window's opening was the assertion (DEC-123).
+		s.asserted = len(e.CredentialID) != 0 || e.WindowAuto
 		s.WindowSequence = e.WindowSeq
 		return true
 	case "withdrawn":

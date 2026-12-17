@@ -51,13 +51,20 @@ executed means the person allowed the gate to run that one command in the sessio
   folder, and the command as written, all escaped as untrusted text. An embedded command shows the code it runs.
 - **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
   presence assertion: no PRF and no write vault, as for question answers. Up to ten permits can share one
-  assertion, but a permit never shares a batch with another type, which needs the vault. Permits never start
-  by standing dispatch.
+  assertion, but a permit never shares a batch with another type, which needs the vault.
+- **Approve-all allows commands** (DEC-123). While an approve-all window is open, Beacon allows each permit
+  proposed after the window opened, from any agent, including runs Beacon started and the work loop, with no
+  click. The journal records the approval with the window and `window_auto`, and no credential; on replay it
+  accepts it only if that window was open then and the permit was proposed after it opened. Approve-all allows at
+  most 30 permits a minute and 600 an hour; the rest wait for you as below, and the window stays open. Permits
+  pending before the window opened still wait (the window's opening sheet can include them). Incoming lists these
+  permits with the window's dispatches.
 - **Allow once with a click** is offered while an approve-all window is open, only in a passkey session whose
   latest assertion was made in that window, at or after it opened (the bar **Try again** uses). A `beacon open`
   session never qualifies. The journal records the approval with the session's passkey credential and the window
   (`click_window`), checks the window is still open, and on replay accepts it only if that window was open then.
-  The click covers one permit; it is not standing dispatch and does not count toward the window's start limits.
+  The click covers one permit, for a permit approve-all does not allow by itself (one pending before the window
+  opened, or over its permit limits). It does not count toward the window's start limits.
 - **Allow commands like this…** on a single permit's review shows the rule it would save: the same program and
   subcommand with these options in any order. Scope options (`--repo`, `-R`, `--region`, `--profile`,
   `--cluster`, `--namespace`, `-n`, `--context`, `--host`, `-h`, `--site`) keep their values; the others may be

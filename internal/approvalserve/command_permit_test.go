@@ -1,6 +1,7 @@
 package approvalserve
 
 import (
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"time"
@@ -55,5 +56,53 @@ func TestDispatcherApprovesPermitsOnlyWithoutAVaultKey(t *testing.T) {
 		if v.Status != "executed" {
 			t.Fatalf("%s is %s", f.ID, v.Status)
 		}
+	}
+}
+
+// While approve-all is open, the dispatcher allows each new permit, from any peer, with no click (DEC-123).
+func TestDispatcherAllowsNewPermitsUnderApproveAll(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	dir := options(t).StateDir
+	j, err := approval.OpenJournal(dir, at, "")
+	must(t, err)
+	defer j.Close()
+	h, err := actionexec.NewCommandPermitHandler(func() time.Time { return at })
+	must(t, err)
+	d := newDispatcher(t.Context(), j, func() time.Time { return at }, map[approval.Action]actionexec.Handler{approval.CommandPermit: h})
+	permit := func(peer approval.PeerLabel) string {
+		t.Helper()
+		p, err := j.Add(approval.Request{Type: approval.CommandPermit, Agent: "opencode-build", Reason: "held", Params: approval.Object{
+			"program": "gh", "subcommand": []any{"pr", "create"}, "arguments": []any{}, "options": []any{}, "as_written": "gh pr create", "cwd": "/w",
+		}}, peer, at)
+		must(t, err)
+		return p.ID
+	}
+	status := func(id string) string {
+		v, _, err := j.Get(id, at)
+		must(t, err)
+		return v.Status
+	}
+	older := permit(approval.PeerLabel{})
+	must(t, d.drainWindowPermits())
+	if status(older) != "pending" {
+		t.Fatal("a permit was allowed with approve-all off")
+	}
+	const vault = "fixture vault"
+	must(t, approval.EnrollPasskey(dir, 0, at, []byte(vault), func([]byte) error { return nil }, func() error { return nil }))
+	at = at.Add(time.Second)
+	must(t, j.ApproveWindow(nil, []byte("cred"), make([]byte, 32), at, approval.NewWindowGrant(at), nil,
+		approval.WindowGuard{VaultHash: sha256.Sum256([]byte(vault)), Changed: func() approval.WindowEnd { return "" }, Bindings: map[approval.Action]bool{approval.Merge: true}}))
+	at = at.Add(time.Second)
+	fromRun := permit(approval.PeerLabel{RunID: "run_01m6a6ft00e81840g2081040g3"})
+	mine := permit(approval.PeerLabel{})
+	must(t, d.drainWindowPermits())
+	if status(fromRun) != "executed" || status(mine) != "executed" {
+		t.Fatalf("under approve-all: run's permit %s, own permit %s", status(fromRun), status(mine))
+	}
+	if status(older) != "pending" {
+		t.Fatal("approve-all allowed a permit proposed before it opened")
+	}
+	if d.inFlight.Held() {
+		t.Fatal("the dispatcher was left held")
 	}
 }

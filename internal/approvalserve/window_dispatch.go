@@ -167,7 +167,57 @@ func (d *dispatcher) windowLoop(wake <-chan struct{}) error {
 		if err := d.drainWindowDispatch(); err != nil {
 			return err
 		}
+		if err := d.drainWindowPermits(); err != nil {
+			return err
+		}
 	}
+}
+
+// drainWindowPermits allows, without a click, each command permit proposed while approve-all is open
+// (DEC-123), until approve-all's permit limits are reached. A permit it cannot allow waits for the person.
+func (d *dispatcher) drainWindowPermits() error {
+	h := d.handlers[approval.CommandPermit]
+	if h == nil {
+		return nil
+	}
+	for d.ctx.Err() == nil {
+		id, window, err := d.j.NextWindowPermit(d.now())
+		if err != nil || id == "" {
+			return err
+		}
+		v, _, err := d.j.Get(id, d.now())
+		if err != nil {
+			return nil
+		}
+		resolved, err := h.Resolve(d.ctx, v.Proposal)
+		if err != nil {
+			return nil
+		}
+		f, err := resolved.Freeze(v.Proposal, "")
+		if err != nil {
+			return nil
+		}
+		if !d.inFlight.TryLock() {
+			return nil // keep its place; the next tick tries again
+		}
+		token, err := h.Unlock(&f, nil)
+		if err == nil {
+			err = d.j.ApprovePermitUnderWindow(f, window, d.now())
+		}
+		if err != nil {
+			d.inFlight.Unlock()
+			if errors.Is(err, approval.ErrJournalIO) {
+				return err
+			}
+			return nil
+		}
+		err = d.dispatch([]readyAction{{f.ID, h, token}})
+		d.inFlight.Unlock()
+		if err != nil && !errors.Is(err, approval.ErrStopping) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *dispatcher) drainWindowDispatch() error {
