@@ -2,7 +2,7 @@
 
 Status: built. Slice 1: the plugin, command rules and `command-check`. Slice 2: `command.permit` approved with a
 presence assertion. Slice 3: the window click, "Allow commands like this" and the rules in Settings. Live use
-unverified: the plugin has not yet been added to the person's OpenCode configuration. DEC-111. Depends on
+unverified: the plugin has not yet been added to the person's OpenCode configuration. DEC-112. Depends on
 the approval service, approve-all windows (DEC-47, DEC-51), the question-answer passkey ceremony (DEC-69) and
 `beacon act wait --until ended` (DEC-110). The durable description is [the OpenCode gate](../docs/opencode-gate.md).
 

@@ -1,6 +1,6 @@
 # The work loop
 
-The work loop is one long-lived OpenCode session that finds work and proposes it through Beacon (DEC-112,
+The work loop is one long-lived OpenCode session that finds work and proposes it through Beacon (DEC-113,
 [phase 19](../plans/phase-19.md)). Beacon starts it, shows it and stops it, and builds its environment: the
 [OpenCode gate](opencode-gate.md), one `beacon mcp` server and the checkout's own `AGENTS.md`.
 
@@ -49,7 +49,7 @@ transcript, newest first.
   changes. Reasoning and streaming deltas are not kept. Entries are agent output, escaped and labelled as untrusted.
   Beacon keeps the latest 500 in memory and appends them to `work-loop/<job>/transcript.jsonl` (`0600`, up to
   10 MB) in the state directory.
-- **Send with passkey…** sends a message into the running loop (DEC-113): up to 4,000 characters, delivered as
+- **Send with passkey…** sends a message into the running loop (DEC-114): up to 4,000 characters, delivered as
   **Queue** (when the loop is idle) or **Steer** (into its current turn). It needs a passkey session; a
   `beacon open` session cannot send. Beacon freezes the text, the delivery and the loop's OpenCode session, and
   one presence assertion binds them (`work_loop_message`, with the text's SHA-256). Beacon journals the message
@@ -72,14 +72,14 @@ The process gets `OPENCODE_CONFIG` naming that file, which OpenCode merges over 
 `BEACON_BIN` and `BEACON_STATE_DIR`, so the gate calls this Beacon and this state directory. The loop also gets
 `OPENCODE_SERVER_PASSWORD`, 32 random bytes generated for each start and held only in memory; the server
 refuses requests without it. Otherwise the environment is the fixed run environment or, with `login_shell` set,
-your login shell's ([agent runs](go-approvals.md#agent-runs-and-checkouts), DEC-124).
+your login shell's ([agent runs](go-approvals.md#agent-runs-and-checkouts), DEC-125).
 
 Processes the loop starts, including the gate's `beacon act` calls and `beacon mcp`, are attributed to the loop's
 job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, never join
-an ordinary batch (DEC-114), and `start_session` gives them the released playbook without your personal digest.
+an ordinary batch (DEC-115), and `start_session` gives them the released playbook without your personal digest.
 Command permits from the loop still batch with each other.
 
-The loop may propose `agent.review_loop` (DEC-120) and `gmail.send` (DEC-122), which no other supervised run can.
+The loop may propose `agent.review_loop` (DEC-121) and `gmail.send` (DEC-123), which no other supervised run can.
 Each Gmail send still needs your own passkey assertion and counts against the hourly send cap. Beacon records the loop's
 job in the journal (`work_loop_job`, with only the two IDs) before the job can run, and checks it at intake and on
 replay. Each review loop still needs its own passkey assertion.
@@ -87,12 +87,12 @@ replay. Each review loop still needs its own passkey assertion.
 ## Wake-ups
 
 When the loop is idle, Beacon checks about every ten seconds and queues one fixed message built only from its
-own journal (DEC-115):
+own journal (DEC-116):
 
 - proposals the loop made that have ended: their IDs, types and outcomes (a run's finish or failure, a review
   loop's outcome, or a final status such as `declined`), asking it to check them with `beacon_action_status`;
 - questions the loop asked you that were answered or withdrawn: their IDs only, asking it to read them with
-  `get_answer` (DEC-125). When the loop's `beacon mcp` relays a successful `ask_question`, it tells the service
+  `get_answer` (DEC-126). When the loop's `beacon mcp` relays a successful `ask_question`, it tells the service
   the question's ID; the service keeps it for the running loop's job. An answer you give in Beacon wakes the loop
   at once; one given in Signal, or a withdrawal, when Beacon's next read of your questions no longer lists it;
 - otherwise, once the wake interval has passed with nothing new, a message that the time passed and to look for
@@ -107,7 +107,7 @@ The loop's instructions come in layers:
 
 | Layer | Source |
 | --- | --- |
-| What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated; then the configured checkouts with their paths and worktree roots, and the configured models, from `agent-runs.json` (DEC-126) | The `beacon` instruction entry Beacon writes into the session |
+| What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated; then the configured checkouts with their paths and worktree roots, and the configured models, from `agent-runs.json` (DEC-127) | The `beacon` instruction entry Beacon writes into the session |
 | How to do the work | The checkout's `AGENTS.md`, skills and the configured agent |
 | The released playbook | `start_session` on the `signal` MCP server, which the `beacon` entry tells the loop to call first |
 

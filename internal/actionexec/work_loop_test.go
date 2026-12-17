@@ -248,7 +248,7 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 			t.Fatal("a wake-up named another proposal or copied the note")
 		}
 	}
-	// A question the loop asked wakes it when it is answered; another job's question does not (DEC-125).
+	// A question the loop asked wakes it when it is answered; another job's question does not (DEC-126).
 	const asked, othersQuestion = "evt_01ma0wx349f00tps57vdj7v1bb", "evt_01ma0wx349f00tps57vdj7v1bc"
 	h.QuestionAsked(job, asked)
 	h.QuestionAsked("run_01m6a6ft00e81840g2081040g9", othersQuestion)
@@ -407,7 +407,7 @@ func TestRunsGetBeaconsOpenCodeConfig(t *testing.T) {
 	}
 }
 
-// Beacon's instruction entry names the configured checkouts, their worktree roots and the models (DEC-126).
+// Beacon's instruction entry names the configured checkouts, their worktree roots and the models (DEC-127).
 func TestWorkLoopInstructionsNameCheckoutsAndModels(t *testing.T) {
 	text := workLoopInstructions(RunSettings{Models: []string{"a/b", "c/d#high"}, Checkouts: []Checkout{
 		{Name: "monorepo", Path: "/Users/me/Repos/monorepo", Worktrees: "/Users/me/Repos/.worktrees/monorepo"},

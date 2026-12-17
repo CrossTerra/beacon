@@ -15,7 +15,7 @@ import (
 const OpenCodeConfigDir = "opencode"
 
 // WriteOpenCodeConfig writes the gate plugin this binary was built with and an OpenCode configuration
-// that loads it and one `beacon mcp` server (DEC-112). OpenCode merges the file over the person's own
+// that loads it and one `beacon mcp` server (DEC-113). OpenCode merges the file over the person's own
 // configuration. It returns the environment to add to the process: OPENCODE_CONFIG, and BEACON_BIN and
 // BEACON_STATE_DIR so the gate calls this Beacon and this state directory.
 func WriteOpenCodeConfig(state, beacon string) ([]string, error) {

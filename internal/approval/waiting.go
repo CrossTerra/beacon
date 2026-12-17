@@ -17,7 +17,7 @@ func (j *Journal) windowSummary() ApprovalWindowStatus {
 
 func (j *Journal) awaitingPasskey(s *proposalState, at, steady time.Time) bool {
 	if j.windowCoversPermit(s, at) && !j.windowPermitsFull(at) {
-		return false // approve-all allows it shortly, with no click (DEC-123)
+		return false // approve-all allows it shortly, with no click (DEC-124)
 	}
 	w := j.windowStatus(s, steady)
 	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit)

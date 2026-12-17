@@ -59,7 +59,7 @@ func TestDispatcherApprovesPermitsOnlyWithoutAVaultKey(t *testing.T) {
 	}
 }
 
-// While approve-all is open, the dispatcher allows each new permit, from any peer, with no click (DEC-123).
+// While approve-all is open, the dispatcher allows each new permit, from any peer, with no click (DEC-124).
 func TestDispatcherAllowsNewPermitsUnderApproveAll(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	dir := options(t).StateDir

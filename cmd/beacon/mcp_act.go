@@ -127,7 +127,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			return rulesToolError("invalid", "approval_required must be a boolean.")
 		}
 		if action == string(approval.CommandPermit) {
-			// Only the OpenCode gate proposes permits, for a command it is holding (DEC-111).
+			// Only the OpenCode gate proposes permits, for a command it is holding (DEC-112).
 			return rulesToolError("invalid", "command.permit is proposed only by the OpenCode gate.")
 		}
 		if action == string(approval.Rules) {
@@ -421,7 +421,7 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 		out["message"] = "Beacon has not confirmed the outcome. Check the original proposal; do not re-propose it."
 	}
 	if note, ok := answer["note"].(string); ok && status == "declined" && note != "" && utf8.RuneCountInString(note) <= 4000 {
-		out["note"] = note // a declined command permit's note, for the OpenCode gate (DEC-111)
+		out["note"] = note // a declined command permit's note, for the OpenCode gate (DEC-112)
 	}
 	return out
 }

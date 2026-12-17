@@ -13,7 +13,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-// A message to the work loop needs a passkey (DEC-113): one presence assertion binds the exact text, the
+// A message to the work loop needs a passkey (DEC-114): one presence assertion binds the exact text, the
 // delivery and the loop's session.
 const workLoopMessageLife = 5 * time.Minute
 

@@ -351,7 +351,7 @@ type Request struct {
 func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.ApprovalRequired }
 
 // BatchEligible reports whether this proposal can share an ordinary batch assertion. Command permits
-// share a batch only with each other: they are approved without the write vault (DEC-111).
+// share a batch only with each other: they are approved without the write vault (DEC-112).
 func (r Request) BatchEligible() bool {
 	return !r.ApprovalRequired && !r.WhenReady() && (r.Type == Merge || r.Type == Post || r.Type == CommandPermit)
 }
@@ -507,7 +507,7 @@ func (p Proposal) WindowEligible() bool {
 // BatchEligible extends ordinary batches to Beacon's resume proposals, which share a
 // batch only with each other (DEC-89). A proposal from a loop's run never joins a batch.
 // A proposal from a supervised run (the work loop or an agent run) needs its own approval, except a
-// command permit, which only allows one command (DEC-114). Replay still accepts batches committed earlier.
+// command permit, which only allows one command (DEC-115). Replay still accepts batches committed earlier.
 func (p Proposal) BatchEligible() bool {
 	return p.LoopRun == "" && p.Loop == "" && (p.Peer.RunID == "" || p.Type == CommandPermit) &&
 		(p.BeaconResume || p.Request.BatchEligible())

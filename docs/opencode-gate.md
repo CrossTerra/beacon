@@ -1,7 +1,7 @@
 # The OpenCode gate
 
 The gate is an OpenCode server plugin shipped in [`integrations/opencode-gate/`](../integrations/opencode-gate/)
-(DEC-111, [phase 18](../plans/phase-18.md)). Agents run with the person's own logins, so the gate checks each shell
+(DEC-112, [phase 18](../plans/phase-18.md)). Agents run with the person's own logins, so the gate checks each shell
 command before it runs and holds the ones on its catch list until a rule or the person allows them. It is enforced
 in code, inside OpenCode, rather than by instructions to the agent.
 
@@ -42,7 +42,7 @@ proposals it was waiting on.
 
 ## Answering a permit
 
-A `command.permit` is a local action (DEC-111). It performs nothing outside Beacon and releases no credential:
+A `command.permit` is a local action (DEC-112). It performs nothing outside Beacon and releases no credential:
 executed means the person allowed the gate to run that one command in the session holding it.
 
 - **Needs you**, and **Incoming** once answered, show "Allow a command · gh pr merge" with the arguments, options
@@ -52,7 +52,7 @@ executed means the person allowed the gate to run that one command in the sessio
 - **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
   presence assertion: no PRF and no write vault, as for question answers. Up to ten permits can share one
   assertion, but a permit never shares a batch with another type, which needs the vault.
-- **Approve-all allows commands** (DEC-123). While an approve-all window is open, Beacon allows each permit
+- **Approve-all allows commands** (DEC-124). While an approve-all window is open, Beacon allows each permit
   proposed after the window opened, from any agent, including runs Beacon started and the work loop, with no
   click. The journal records the approval with the window and `window_auto`, and no credential; on replay it
   accepts it only if that window was open then and the permit was proposed after it opened. Approve-all allows at

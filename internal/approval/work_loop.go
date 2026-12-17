@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// WorkLoop starts the person's long-lived work loop session (DEC-112). Only Beacon proposes it, from the
+// WorkLoop starts the person's long-lived work loop session (DEC-113). Only Beacon proposes it, from the
 // Work loop page; one individual presence assertion approves it. It performs nothing outside the
 // person's machine and releases no credential.
 const WorkLoop Action = "agent.work_loop"
@@ -65,7 +65,7 @@ func validWorkLoopProposal(p Proposal) bool {
 }
 
 // PresenceApproved reports the action types approved with a presence assertion, without PRF or the
-// write vault: command permits (DEC-111) and the work loop's start (DEC-112).
+// write vault: command permits (DEC-112) and the work loop's start (DEC-113).
 func (a Action) PresenceApproved() bool { return a == CommandPermit || a == WorkLoop }
 
 // WorkLoopMessageMax is the most characters one message to the work loop may have.
@@ -77,7 +77,7 @@ func ValidWorkLoopMessage(text, delivery string) bool {
 }
 
 // RecordWorkLoopMessage journals a message the person confirmed with a presence assertion, before Beacon
-// posts it to the work loop (DEC-113). The text stays in the local journal; nothing is sent to Signal.
+// posts it to the work loop (DEC-114). The text stays in the local journal; nothing is sent to Signal.
 func (j *Journal) RecordWorkLoopMessage(text, delivery string, at time.Time) error {
 	if !ValidWorkLoopMessage(text, delivery) {
 		return Invalid("/message")
@@ -123,7 +123,7 @@ func (j *Journal) foldWorkLoopMessage(e frame) bool {
 const workLoopJobKind = "work_loop_job"
 
 // RecordWorkLoopJob records the supervisor job an approved work loop runs as, before the job can start, so
-// proposals from that job may include review loops (DEC-120). It carries only the two IDs.
+// proposals from that job may include review loops (DEC-121). It carries only the two IDs.
 func (j *Journal) RecordWorkLoopJob(proposal, job string, at time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()

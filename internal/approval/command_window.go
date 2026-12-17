@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Approve-all's own limits for command permits (DEC-123). Above either, a permit waits for the person as
+// Approve-all's own limits for command permits (DEC-124). Above either, a permit waits for the person as
 // before; the window stays open. Provider writes keep the window's start limits.
 const (
 	WindowPermitsPerMinute = 30
@@ -13,7 +13,7 @@ const (
 )
 
 // windowCoversPermit reports whether the open approve-all window allows this permit without a click: a
-// pending permit, from any peer, proposed at or after the window opened (DEC-123).
+// pending permit, from any peer, proposed at or after the window opened (DEC-124).
 func (j *Journal) windowCoversPermit(s *proposalState, at time.Time) bool {
 	w := j.window
 	return w != nil && s != nil && s.Type == CommandPermit && s.Status == "pending" &&
@@ -60,7 +60,7 @@ func (j *Journal) NextWindowPermit(at time.Time) (string, int64, error) {
 }
 
 // ApprovePermitUnderWindow records the open approve-all window allowing one command permit, with no click
-// (DEC-123). The permit must have been proposed after the window opened, and the window's permit limits
+// (DEC-124). The permit must have been proposed after the window opened, and the window's permit limits
 // must have room.
 func (j *Journal) ApprovePermitUnderWindow(f Frozen, window int64, at time.Time) error {
 	j.mu.Lock()

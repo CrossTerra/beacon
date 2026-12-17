@@ -180,7 +180,7 @@ func TestCommandPermitAllowedByClickUnderAnOpenWindow(t *testing.T) {
 }
 
 // Approve-all allows command permits proposed while it is open, from any peer including supervised runs,
-// with no click, within its own limits; older permits and other actions still wait (DEC-123).
+// with no click, within its own limits; older permits and other actions still wait (DEC-124).
 func TestApproveAllAllowsNewCommandPermits(t *testing.T) {
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	dir := scratch(t)

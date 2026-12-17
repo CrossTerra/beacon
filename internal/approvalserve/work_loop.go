@@ -9,7 +9,7 @@ import (
 )
 
 // beaconExecutable is this service's own executable, which the gate and beacon mcp run inside OpenCode
-// processes Beacon starts (DEC-112). Empty if it cannot be resolved.
+// processes Beacon starts (DEC-113). Empty if it cannot be resolved.
 func beaconExecutable() string {
 	exe, err := os.Executable()
 	if err != nil {

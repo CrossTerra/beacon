@@ -302,7 +302,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer,
 			now: make(chan struct{}, 1)}
 		if workLoop != nil {
-			questions.ended = workLoop.QuestionEnded // the loop hears when its questions are answered (DEC-125)
+			questions.ended = workLoop.QuestionEnded // the loop hears when its questions are answered (DEC-126)
 		}
 		desk.SetQuestions(questions.snapshot)
 		send := s.QuestionSender(opts.StateDir)
@@ -463,7 +463,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			labeler.Wake()
 		}
 		if kind == approval.CommandPermit {
-			wakeWindow() // approve-all may allow it (DEC-123)
+			wakeWindow() // approve-all may allow it (DEC-124)
 		}
 	}
 	questionAsked := func(run, id string) {

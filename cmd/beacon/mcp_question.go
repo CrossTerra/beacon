@@ -43,7 +43,7 @@ func askedQuestionID(result any) string {
 }
 
 // reportQuestion tells Beacon's service that this assistant asked the person a question, so Beacon shows it
-// without waiting for its next read and, for the work loop, wakes the loop when it is answered (DEC-125).
+// without waiting for its next read and, for the work loop, wakes the loop when it is answered (DEC-126).
 // It is best effort: a failure only means Beacon finds the question on its next read.
 func (f *mcpForwarder) reportQuestion(id string) {
 	dir, err := localstate.Dir(f.state, false)

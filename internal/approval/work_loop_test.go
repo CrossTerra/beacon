@@ -87,7 +87,7 @@ func TestWorkLoopMessagesAreJournaledAndReplayed(t *testing.T) {
 	must(t, j.Close())
 }
 
-// Of all supervised runs, only the work loop's job may propose review loops (DEC-120) and Gmail sends (DEC-122).
+// Of all supervised runs, only the work loop's job may propose review loops (DEC-121) and Gmail sends (DEC-123).
 func TestWorkLoopJobMayProposeReviewLoopsAndGmailSends(t *testing.T) {
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	dir := scratch(t)

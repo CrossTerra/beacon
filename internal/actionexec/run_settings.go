@@ -40,10 +40,10 @@ type RunSettings struct {
 	GitProblem  error  `json:"-"`
 	// ActiveLoops is the owner's limit on review loops that are running or need reapproval.
 	ActiveLoops int `json:"active_loops,omitempty"`
-	// WorkLoop configures the person's work loop (DEC-112). Without it the loop cannot start.
+	// WorkLoop configures the person's work loop (DEC-113). Without it the loop cannot start.
 	WorkLoop *WorkLoopSettings `json:"work_loop,omitempty"`
 	// LoginShell, when set, gives every agent the environment this shell ends with as an interactive login
-	// shell, as if the person started the agent from a terminal (DEC-124). Without it agents get the fixed
+	// shell, as if the person started the agent from a terminal (DEC-125). Without it agents get the fixed
 	// run environment.
 	LoginShell string `json:"login_shell,omitempty"`
 }

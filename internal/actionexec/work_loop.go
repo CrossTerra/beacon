@@ -23,7 +23,7 @@ import (
 )
 
 // WorkLoopInstructions is the fixed instruction entry Beacon writes into the work loop's session
-// (DEC-112). The playbook's agent definition and AGENTS.md say how to do the work; this says what
+// (DEC-113). The playbook's agent definition and AGENTS.md say how to do the work; this says what
 // Beacon enforces.
 const WorkLoopInstructions = `You are the work loop. Beacon started this session and shows it to the person, who can send you messages.
 Find work and keep working. First call start_session on the signal MCP server.
@@ -33,7 +33,7 @@ Follow your proposals with beacon_action_status, and record what happened in Sig
 When there is nothing to do, say so in one line and stop. Beacon wakes you when something you proposed changes, when the person writes, or after a while.`
 
 // workLoopInstructions adds the owner's configured checkouts and models to the fixed entry, so the loop
-// names them exactly instead of guessing (DEC-126). They come from agent-runs.json, never from Signal.
+// names them exactly instead of guessing (DEC-127). They come from agent-runs.json, never from Signal.
 func workLoopInstructions(s RunSettings) string {
 	var b strings.Builder
 	b.WriteString(WorkLoopInstructions)
@@ -87,7 +87,7 @@ type workLoop struct {
 	cost                   float64
 	entries                []opencodeserver.Entry
 	cancel                 context.CancelFunc
-	asked                  map[string]bool // questions the loop asked the person that are still open (DEC-125)
+	asked                  map[string]bool // questions the loop asked the person that are still open (DEC-126)
 	answered               []string        // its questions that left the person's inbox, for the next wake-up
 }
 
@@ -105,7 +105,7 @@ func (h *WorkLoopHandler) QuestionAsked(job, id string) {
 }
 
 // QuestionEnded hears that a question left the person's inbox: answered, or withdrawn. If the loop asked it,
-// the next wake-up names it (DEC-125).
+// the next wake-up names it (DEC-126).
 func (h *WorkLoopHandler) QuestionEnded(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -115,7 +115,7 @@ func (h *WorkLoopHandler) QuestionEnded(id string) {
 	}
 }
 
-// WorkLoopHandler starts and stops the person's work loop (DEC-112). It shares the run handler's
+// WorkLoopHandler starts and stops the person's work loop (DEC-113). It shares the run handler's
 // settings, environment, checkout claims and supervisor.
 type WorkLoopHandler struct {
 	runs      *RunHandler
@@ -203,7 +203,7 @@ func (h *WorkLoopHandler) Resolve(ctx context.Context, p approval.Proposal) (app
 	}}, AccountLabel: h.runs.name, DestinationLabel: "Work loop in " + target.checkout.Name + " · " + branch + " · " + pin.Path, Facts: facts}, nil
 }
 
-// Unlock takes no key: the loop's start is approved with a presence assertion (DEC-112).
+// Unlock takes no key: the loop's start is approved with a presence assertion (DEC-113).
 func (h *WorkLoopHandler) Unlock(f *approval.Frozen, key []byte) (keychain.Secret, error) {
 	if len(key) != 0 || f == nil || f.Origin != "" || f.Account != h.runs.account || approval.WorkLoop.CheckParams(f.Params) != nil {
 		return keychain.Secret{}, approval.ErrStale
@@ -272,7 +272,7 @@ func (h *WorkLoopHandler) Run(ctx context.Context, j *approval.Journal, v approv
 		loop.close()
 		return result("launch_failed")
 	}
-	// Record the job before it can run, so its review loop proposals are recognised (DEC-120).
+	// Record the job before it can run, so its review loop proposals are recognised (DEC-121).
 	if err := j.RecordWorkLoopJob(v.ID, loop.job, h.now()); err != nil {
 		_ = r.Stop()
 		loop.close()
@@ -516,7 +516,7 @@ func (h *WorkLoopHandler) Stop() error {
 	return l.run.Stop()
 }
 
-// Send posts a message the person confirmed into the running loop's session (DEC-113). The caller has
+// Send posts a message the person confirmed into the running loop's session (DEC-114). The caller has
 // journaled it first; an error is recorded as not delivered and never retried.
 func (h *WorkLoopHandler) Send(session, text string, d opencodeserver.Delivery) error {
 	h.mu.Lock()
@@ -549,7 +549,7 @@ func proposalEnded(v approval.View) bool {
 	return false
 }
 
-// wake queues fixed-text messages built only from Beacon's journal while the loop is idle (DEC-115): the
+// wake queues fixed-text messages built only from Beacon's journal while the loop is idle (DEC-116): the
 // proposals it made that ended, or, with nothing new, that the wake interval passed. No text from Signal,
 // providers or agents is copied in. Command permits are left out: the gate hands the loop their answers.
 func (h *WorkLoopHandler) wake(ctx context.Context, loop *workLoop) {

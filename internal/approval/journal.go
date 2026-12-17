@@ -70,8 +70,8 @@ type frame struct {
 	Stop           *deliveryStop  `json:"stop,omitempty"`       // how a delivery stop was observed
 	Loop           *loopFrame     `json:"loop,omitempty"`       // a review loop's step, end or local engine fact
 	LoopGrant      int64          `json:"loop_grant,omitempty"` // a loop child's approval: the loop grant it was made under
-	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-111),
-	// or, with WindowAuto, allowed by the window itself, with no click (DEC-123).
+	// ClickWindow marks a command permit allowed by a click under this approve-all window (DEC-112),
+	// or, with WindowAuto, allowed by the window itself, with no click (DEC-124).
 	ClickWindow int64 `json:"click_window,omitempty"`
 	WindowAuto  bool  `json:"window_auto,omitempty"`
 	// Interrupted marks a loop run's failure recorded after the service began shutting down: the
@@ -104,11 +104,11 @@ type View struct {
 	LoopState    *LoopState        `json:"-"`
 	LoopChildren []LoopChildStatus `json:"-"`
 	LoopGrant    int64             `json:"-"` // a loop child: the loop grant it was approved under
-	// DeclineNote is the person's note on a declined command permit, returned to the gate (DEC-111).
+	// DeclineNote is the person's note on a declined command permit, returned to the gate (DEC-112).
 	DeclineNote string `json:"-"`
 	// ClickWindow is the approve-all window a permit was allowed under by a click, for display.
 	ClickWindow int64 `json:"-"`
-	// WindowAuto marks a permit the open approve-all window allowed without a click (DEC-123).
+	// WindowAuto marks a permit the open approve-all window allowed without a click (DEC-124).
 	WindowAuto bool `json:"-"`
 }
 
@@ -145,7 +145,7 @@ type Journal struct {
 	id                      string
 	states                  map[string]*proposalState
 	runsByID                map[string]*proposalState
-	workLoopJobs            map[string]string // the work loop's supervisor job ID to its proposal ID (DEC-120)
+	workLoopJobs            map[string]string // the work loop's supervisor job ID to its proposal ID (DEC-121)
 	resumed                 map[string]bool   // runner IDs Beacon has already proposed to resume
 	resumeChecked           int               // frame index of the latest resume check at startup
 	active                  map[string]*proposalState
@@ -170,7 +170,7 @@ type Journal struct {
 	runStarts               runStartHistory
 	unknownBootRunStarts    runStartHistory
 	windowLimits            windowLimits
-	windowPermits           []time.Time // when approve-all allowed each permit, for its own limits (DEC-123)
+	windowPermits           []time.Time // when approve-all allowed each permit, for its own limits (DEC-124)
 	windowRetryLimit        time.Duration
 	gmailReservations       []int64
 	hubSpotReservations     []int64
@@ -320,7 +320,7 @@ func (j *Journal) load(path string, at time.Time, after string) error {
 				s.LoopRun != "" || s.Loop != "" {
 				return ErrCorrupt
 			}
-			// Command permits share a batch only with each other (DEC-111).
+			// Command permits share a batch only with each other (DEC-112).
 			if len(batch) > 0 && (j.states[batch[0].ID].Type == CommandPermit) != (s.Type == CommandPermit) {
 				return ErrCorrupt
 			}
@@ -717,7 +717,7 @@ func (j *Journal) addLocked(p Proposal) (Proposal, error) {
 		return Proposal{}, ErrTransition
 	}
 	if (p.Type == ReviewLoop || p.Type == GmailSend) && p.Peer.RunID != "" && j.workLoopJobs[p.Peer.RunID] == "" {
-		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-120, DEC-122)
+		return Proposal{}, Refusal{Code: "forbidden"} // only the work loop's job, of all supervised runs (DEC-100, DEC-121, DEC-123)
 	}
 	if p.Type == ReviewLoop && !j.validLoopProposal(p) {
 		return Proposal{}, ErrTransition
@@ -831,7 +831,7 @@ func (j *Journal) Pending(at time.Time) ([]Proposal, error) {
 }
 
 // ProposalsBy lists the views of proposals a supervised run made, in journal order. The work loop reads it
-// to wake itself when its own proposals end (DEC-115).
+// to wake itself when its own proposals end (DEC-116).
 func (j *Journal) ProposalsBy(runID string) []View {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -1046,7 +1046,7 @@ func (j *Journal) approvalFrames(items []Frozen, credentialID, batchChallenge []
 		frames = append(frames, part)
 	}
 	// Runs Beacon proposed after a restart share a batch only with each other (DEC-89), and so do
-	// command permits, which are approved without the write vault (DEC-111).
+	// command permits, which are approved without the write vault (DEC-112).
 	if resumes != 0 && resumes != len(items) || permits != 0 && permits != len(items) {
 		return nil, ErrTransition
 	}
@@ -1532,11 +1532,11 @@ func (j *Journal) foldFrame(e frame, windowApproval bool) bool {
 			return false
 		}
 	} else {
-		// A click approval stands only if its window was open when it was recorded (DEC-111).
+		// A click approval stands only if its window was open when it was recorded (DEC-112).
 		if e.ClickWindow != 0 && (e.Kind != "approved" || !j.clickWindowOpen(e.ClickWindow, time.UnixMilli(e.At))) {
 			return false
 		}
-		// Approve-all allows only a permit proposed after it opened (DEC-123).
+		// Approve-all allows only a permit proposed after it opened (DEC-124).
 		if e.WindowAuto && (e.ClickWindow == 0 || s == nil || s.ProposedAt.Before(j.window.openedAt.Truncate(time.Millisecond))) {
 			return false
 		}
@@ -1754,7 +1754,7 @@ func foldTransition(s *proposalState, e frame) bool {
 			}
 		}
 		s.Frozen, s.approvedAt = e.Frozen, time.UnixMilli(e.At)
-		// A permit approve-all allowed starts like an asserted one: the window's opening was the assertion (DEC-123).
+		// A permit approve-all allowed starts like an asserted one: the window's opening was the assertion (DEC-124).
 		s.asserted = len(e.CredentialID) != 0 || e.WindowAuto
 		s.WindowSequence = e.WindowSeq
 		return true

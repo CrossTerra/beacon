@@ -15,7 +15,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-// loginShellWait bounds how long the person's profile may take to load (DEC-124).
+// loginShellWait bounds how long the person's profile may take to load (DEC-125).
 var loginShellWait = 20 * time.Second
 
 const loginShellOutputMax = 1 << 20
@@ -25,7 +25,7 @@ const loginShellOutputMax = 1 << 20
 var ErrLoginShell = approval.Refusal{Code: "login_shell_failed"}
 
 // LoginShellEnv returns the environment an interactive login shell ends with, as when the person opens a
-// terminal and runs an agent there (DEC-124). The shell starts in the home directory with only the account's
+// terminal and runs an agent there (DEC-125). The shell starts in the home directory with only the account's
 // identity and a system PATH, reads the person's profile, then prints its environment after a random marker,
 // so anything the profile prints is ignored. OpenCode's and Beacon's own variables and loader variables are
 // dropped, so a profile cannot replace the gate's configuration; HOME, USER and LOGNAME stay the account's.

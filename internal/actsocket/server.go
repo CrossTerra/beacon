@@ -80,7 +80,7 @@ type Options struct {
 	ShowRules    func(context.Context) (approval.Object, error)
 	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// CheckCommand matches a command the OpenCode gate parsed against the person's command rules and
-	// returns the matching rule's ID, or "" (DEC-111). Nil answers unavailable.
+	// returns the matching rule's ID, or "" (DEC-112). Nil answers unavailable.
 	CheckCommand func(approval.Command) (string, error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
@@ -425,7 +425,7 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 		return failure("unavailable")
 	case "question-asked":
 		// beacon mcp reports a question its assistant asked, so Beacon can show it and, for the work loop,
-		// wake it when it is answered (DEC-125). It is a hint: the ID is read from Signal, not trusted.
+		// wake it when it is answered (DEC-126). It is a hint: the ID is read from Signal, not trusted.
 		if err := approval.CheckKeys(o, "", "op", "id"); err != nil {
 			return journalError(err)
 		}
@@ -883,7 +883,7 @@ func (s *Server) owned(id string, peer approval.PeerLabel) (approval.View, <-cha
 }
 
 // supervisedPrivateAction is an action a supervised run cannot propose or read. The work loop's job may
-// propose review loops (DEC-120) and Gmail sends (DEC-122); no other run may (DEC-100, DEC-73).
+// propose review loops (DEC-121) and Gmail sends (DEC-123); no other run may (DEC-100, DEC-73).
 func (s *Server) supervisedPrivateAction(peer approval.PeerLabel, a approval.Action) bool {
 	if peer.RunID == "" {
 		return false
@@ -920,7 +920,7 @@ func actionStatus(p approval.View) approval.Object {
 			out["loop"] = loopStatus(p)
 		}
 	case approval.CommandPermit:
-		// The person's decline note goes back to the gate, which shows it to the agent (DEC-111).
+		// The person's decline note goes back to the gate, which shows it to the agent (DEC-112).
 		if p.Status == "declined" && p.DeclineNote != "" {
 			out["note"] = p.DeclineNote
 		}

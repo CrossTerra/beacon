@@ -1,6 +1,6 @@
 # Phase 20 — The work grant: one approval per piece of work
 
-Status: proposed. No code yet. DEC-116 to DEC-119. Depends on phase 19 (the work loop), agent runs (DEC-59),
+Status: proposed. No code yet. DEC-117 to DEC-120. Depends on phase 19 (the work loop), agent runs (DEC-59),
 pull request creation (DEC-76), review loops (DEC-100 to DEC-109) and when-ready merges.
 
 ## Goal
@@ -39,11 +39,11 @@ the budget and the deadline.
 
 ## Scope
 
-1. **Approval (DEC-116).** One individual passkey assertion with PRF approves the statement and starts the
+1. **Approval (DEC-117).** One individual passkey assertion with PRF approves the statement and starts the
    coder run. It never joins a batch, window or standing dispatch. If `merge` is in `steps`, the assertion unseals
    the GitHub write credential, held in page-locked memory as when-ready merges hold it, used only for this
    grant's merge, and erased when the grant ends.
-2. **Gated commands become temporary rules (DEC-117).** Pushing the branch and opening the pull request are
+2. **Gated commands become temporary rules (DEC-118).** Pushing the branch and opening the pull request are
    ordinary commands through the gate (16 Dec 2026: the list of Beacon actions is frozen; `gh pr create` is not a
    Beacon action under a grant). While the grant is live, Beacon adds command rules bound to it, matched only for
    the grant's own runs:
@@ -52,7 +52,7 @@ the budget and the deadline.
 
    This needs rules that can pin positional arguments, which phase 18's rules do not (they ignore arguments), and
    rules scoped to a run. Grant rules are removed when the grant ends.
-3. **Beacon steps are bound to the grant (DEC-117).** A proposal carries `params.grant` naming the grant. Intake
+3. **Beacon steps are bound to the grant (DEC-118).** A proposal carries `params.grant` naming the grant. Intake
    accepts it only if it matches the statement exactly, whoever proposes it:
    - `agent.run` continuations of the grant's coder run, in the same checkout and worktree;
    - `agent.review_loop` on the pull request from `branch`, with the statement's review fields;
@@ -65,12 +65,12 @@ the budget and the deadline.
 4. **Budget and deadline.** Spending reported by every run under the grant (`step_finish` cost, as runs report
    it today) counts toward `budget_usd`. At the budget or the deadline the grant stops approving children,
    erases the credential, and records why. Running children finish under their own approvals.
-5. **Restart (DEC-118).** A restart erases the credential and moves a live grant to `needs_reapproval`. One fresh
+5. **Restart (DEC-119).** A restart erases the credential and moves a live grant to `needs_reapproval`. One fresh
    assertion resumes it without extending its budget or deadline, as for review loops (DEC-108).
 6. **The person can end it.** **End grant** on its page (a session; it only removes authority) stops new
    children and erases the credential.
 7. **Records.** Local only in this phase, like the work loop.
-8. **The work loop uses it (DEC-119).** The work loop proposes `agent.work` for new coding work instead of a
+8. **The work loop uses it (DEC-120).** The work loop proposes `agent.work` for new coding work instead of a
    bare `agent.run`, and children under the grant instead of separate approvals.
 
 ## Trust model

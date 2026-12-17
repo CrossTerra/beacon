@@ -1,5 +1,5 @@
-// Package opencodegate embeds the OpenCode gate plugin (DEC-111) so Beacon can write out the version it was
-// built with for the work loop (DEC-112).
+// Package opencodegate embeds the OpenCode gate plugin (DEC-112) so Beacon can write out the version it was
+// built with for the work loop (DEC-113).
 package opencodegate
 
 import "embed"

@@ -33,7 +33,7 @@ type RunHandler struct {
 	env      []string
 	localBin string // present only if its whole directory chain was vetted
 	// state and beacon, once set, give every run Beacon's OpenCode configuration: the gate and one
-	// beacon mcp server (DEC-112).
+	// beacon mcp server (DEC-113).
 	state, beacon string
 
 	mu       sync.Mutex
@@ -565,11 +565,11 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 }
 
 // UseBeaconConfig gives every later run the OpenCode configuration Beacon writes in state, with the gate
-// calling this Beacon executable (DEC-112). Call before serving.
+// calling this Beacon executable (DEC-113). Call before serving.
 func (h *RunHandler) UseBeaconConfig(state, beacon string) { h.state, h.beacon = state, beacon }
 
 // environment is what a launched agent starts with: the fixed run environment or, with login_shell set, the
-// person's login shell environment with the configured path entries and OpenCode's directory added (DEC-124).
+// person's login shell environment with the configured path entries and OpenCode's directory added (DEC-125).
 func (h *RunHandler) environment(ctx context.Context) ([]string, error) {
 	if h.settings.LoginShell == "" {
 		return slices.Clone(h.env), nil
@@ -594,7 +594,7 @@ func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *sup
 		return supervisor.Command{}, err
 	}
 	if h.beacon != "" {
-		// A run whose gate cannot be written does not start: the gate fails closed (DEC-111).
+		// A run whose gate cannot be written does not start: the gate fails closed (DEC-112).
 		extra, err := WriteOpenCodeConfig(h.state, h.beacon)
 		if err != nil {
 			return supervisor.Command{}, err

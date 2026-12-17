@@ -1,4 +1,4 @@
-// The Beacon gate for OpenCode (DEC-111). Before a shell command runs, it parses the command, and for
+// The Beacon gate for OpenCode (DEC-112). Before a shell command runs, it parses the command, and for
 // each program on the catch list it asks Beacon whether one of the person's rules allows it. Without a
 // rule, it proposes a `command.permit` and holds the tool call until the person answers in Beacon:
 // allowed, the command runs; declined, the agent gets the person's note. It fails closed: when Beacon

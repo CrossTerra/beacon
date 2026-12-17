@@ -200,7 +200,7 @@ func (d *dispatcher) saveTokens(save func() error) error {
 // a batch of Beacon's resume runs has one per run (DEC-89).
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer) error {
 	// Command permits, alone or in a batch of permits, and the work loop's start are approved without the
-	// write vault (DEC-111, DEC-112).
+	// write vault (DEC-112, DEC-113).
 	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 && len(key) != 0 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
@@ -324,7 +324,7 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 }
 
 // allowByClick approves one command permit by the person's click under the open approve-all window and
-// runs it (DEC-111). The review checked the session; the journal checks the window again.
+// runs it (DEC-112). The review checked the session; the journal checks the window again.
 func (d *dispatcher) allowByClick(f approval.Frozen, credentialID []byte, window int64) error {
 	if d.ctx.Err() != nil {
 		return approval.ErrTransition

@@ -305,7 +305,7 @@ func TestCommandPermitClickUnderAnOpenWindow(t *testing.T) {
 	// A Slack post can never be allowed by this route.
 	post := addPost(t, s)
 	windowForm(t, s, opener, "/permit/allow", url.Values{"id": {post.ID}}, http.StatusConflict)
-	// A permit proposed after the window opened can be allowed by approve-all itself (DEC-123).
+	// A permit proposed after the window opened can be allowed by approve-all itself (DEC-124).
 	auto, err := j.Add(approval.Request{Type: approval.CommandPermit, Agent: "opencode-build", Reason: "held", Params: approval.Object{
 		"program": "gh", "subcommand": []any{"pr", "close"}, "arguments": []any{"3"}, "options": []any{}, "as_written": "gh pr close 3", "cwd": "/work/repo",
 	}}, approval.PeerLabel{RunID: "run_01m6a6ft00e81840g2081040g3"}, at)

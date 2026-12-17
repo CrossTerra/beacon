@@ -193,7 +193,7 @@ func TestClosedQuestionDoesNotReappearFromInFlightPoll(t *testing.T) {
 }
 
 // The poller says when a question leaves the inbox, only from a successful read or an answer here, and reads
-// again at once when asked (DEC-125).
+// again at once when asked (DEC-126).
 func TestQuestionPollerReportsEndedQuestionsAndChecksNow(t *testing.T) {
 	a, b := approval.OpenQuestion{ID: "first"}, approval.OpenQuestion{ID: "second"}
 	var next []approval.OpenQuestion

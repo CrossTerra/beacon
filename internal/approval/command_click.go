@@ -7,7 +7,7 @@ import (
 )
 
 // ApprovePermitByClick records the person's click on Allow for one command permit while an approve-all
-// window is open (DEC-111). The review checked that the click came from a passkey session whose latest
+// window is open (DEC-112). The review checked that the click came from a passkey session whose latest
 // assertion was made in this window, at or after it opened; the frame records that session's credential
 // and the window. It never covers anything but a pending permit, and the window must still be open.
 func (j *Journal) ApprovePermitByClick(f Frozen, credentialID []byte, window int64, at time.Time) error {

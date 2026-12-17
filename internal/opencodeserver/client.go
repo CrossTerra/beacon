@@ -1,4 +1,4 @@
-// Package opencodeserver talks to one `opencode serve` process on loopback for the work loop (DEC-112):
+// Package opencodeserver talks to one `opencode serve` process on loopback for the work loop (DEC-113):
 // it creates the session, writes its instruction entries, sends messages and reads the event stream.
 // It speaks only to 127.0.0.1 with the per-start password Beacon generated, and bounds what it reads.
 package opencodeserver

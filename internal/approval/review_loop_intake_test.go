@@ -382,7 +382,7 @@ func TestLoopMarkedProposalsNeverWindowed(t *testing.T) {
 		t.Fatalf("mark = %q, %q", marked.LoopRun, other.LoopRun)
 	}
 	// Neither joins a batch: the loop's mark keeps marked out, and any supervised run's proposal needs its
-	// own approval (DEC-114).
+	// own approval (DEC-115).
 	if marked.WindowEligible() || marked.BatchEligible() || other.BatchEligible() {
 		t.Fatal("eligibility does not follow the mark")
 	}

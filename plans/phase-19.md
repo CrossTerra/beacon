@@ -2,9 +2,9 @@
 
 Status: slices 1 to 3 built (settings, the Beacon-built environment for the loop and every run, starting with a
 passkey, the session and its fixed instructions, the transcript, the Work loop page, stop; messages with a passkey,
-DEC-113; wake-ups, DEC-115; supervised runs' proposals out of batches, DEC-114; the loop may propose review loops, DEC-120). Slice 4, injecting the person's
+DEC-114; wake-ups, DEC-116; supervised runs' proposals out of batches, DEC-115; the loop may propose review loops, DEC-121). Slice 4, injecting the person's
 instructions and the released playbook (scope 4), planned.
-DEC-112 to DEC-115, DEC-120. Depends on phase 18 (the OpenCode gate), agent runs and
+DEC-113 to DEC-116, DEC-121. Depends on phase 18 (the OpenCode gate), agent runs and
 supervision (DEC-59, DEC-77), the session playbook (DEC-75) and question-answer presence assertions (DEC-69).
 
 ## Goal
@@ -55,7 +55,7 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
    session's (Winton, 15 Dec 2026). Runs the loop proposes are launched by Beacon with the same plugin and MCP
    server.
 
-3. **Start needs a passkey (DEC-112).** **Start work loop** on the Work loop page records a Beacon-made
+3. **Start needs a passkey (DEC-113).** **Start work loop** on the Work loop page records a Beacon-made
    `agent.work_loop` proposal (like Beacon's resume proposals, DEC-89) and opens its review: checkout, path,
    agent, model, playbook directory and the configuration's hash. One individual presence assertion approves it;
    it never joins a batch, window or standing dispatch. The handler launches `opencode serve` through the reaper
@@ -64,7 +64,7 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
    session and stops the job. A service restart stops the loop like any run; starting again needs a new
    assertion.
 
-4. **Instructions are injected, not fetched (DEC-112).** After creating the session, Beacon writes instruction
+4. **Instructions are injected, not fetched (DEC-113).** After creating the session, Beacon writes instruction
    entries from the same bounded, verified reads `start_session` uses (DEC-75): `person` (standing instructions
    and voice), `playbook` (the released playbook) and `beacon` (fixed text: new work is proposed in Beacon with
    `approval_required`, nothing is sent directly, the gate holds catch-list commands). It rewrites an entry when
@@ -77,24 +77,24 @@ Experiment E12 (platform experiments, 15 Dec 2026) showed OpenCode 2.2.6's serve
    the cost so far. Text is escaped and labelled as agent output; pages refresh as run detail does (DEC-67).
    Reasoning text is not kept.
 
-6. **Messages need a passkey (DEC-113).** The page's message box takes up to 4,000 characters and a choice of
+6. **Messages need a passkey (DEC-114).** The page's message box takes up to 4,000 characters and a choice of
    **Steer** or **Queue**. **Send with passkey** freezes the exact text, delivery and session; one presence
    assertion (no PRF) binds them with a new challenge kind, `work_loop_message`. Beacon records the message in
    the journal before posting it to the session, then records whether OpenCode accepted it. A message that cannot
    be delivered is never retried automatically.
 
-7. **Wake-ups from Beacon's own data (DEC-115).** When the loop is idle, Beacon queues fixed-text messages built
+7. **Wake-ups from Beacon's own data (DEC-116).** When the loop is idle, Beacon queues fixed-text messages built
    only from its journal: proposals the loop made that ended (IDs, types and outcomes), or a configurable interval
    (default 30 minutes) passed with nothing else. Held commands are left out: the loop waits on them and the gate
    hands it the answer. No text from Signal, providers or other agents is copied into a wake-up.
 
-8. **New work always asks (DEC-114).** The supervisor attributes the gate's and `beacon mcp`'s socket
+8. **New work always asks (DEC-115).** The supervisor attributes the gate's and `beacon mcp`'s socket
    connections to the loop's job, as for runs, and approve-all already excludes proposals from supervised runs
    (DEC-51). A proposal from any supervised run also never joins an ordinary batch, so each needs its own approval
    whatever `approval_required` says. The proposal's recorded peer is the evidence; no new mark is needed. Command
    permits still batch with each other.
 
-9. **The loop proposes review loops (DEC-120).** DEC-100 refuses review loops from supervised runs; the work
+9. **The loop proposes review loops (DEC-121).** DEC-100 refuses review loops from supervised runs; the work
    loop is one, and taking pull requests to green is its main job. Beacon journals the loop's job ID before the job
    runs, and accepts a review loop from that job only. Each loop still needs its own assertion.
 

@@ -29,7 +29,7 @@ type held struct {
 	target           string // nonempty only for a separate settings assertion
 	google           string // Google setup generation, never a generic credential save
 	disconnectGoogle bool
-	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-111).
+	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-112).
 	presence bool
 	// rule is the command rule the assertion also binds, saved once the approval is recorded.
 	rule     *commandgate.Rule
@@ -242,7 +242,7 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 	ctx, cancel := context.WithDeadlineCause(parent, deadline, errFreezeDeadline)
 	defer cancel()
 	ctx = approval.WithBoundedCredentialWait(ctx)
-	// Command permits and the work loop's start are approved with a presence assertion (DEC-111, DEC-112).
+	// Command permits and the work loop's start are approved with a presence assertion (DEC-112, DEC-113).
 	presence := permits != 0 || len(proposals) == 1 && proposals[0].Type.PresenceApproved()
 	item := held{fromList: len(ids) == 1 && r.PostForm.Get("from") == "needs-you", presence: presence}
 	like := r.PostForm.Get("like") == "1"

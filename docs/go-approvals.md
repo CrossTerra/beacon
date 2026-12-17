@@ -681,7 +681,7 @@ Beacon refuses a symlink at the listed entry and rechecks these directories imme
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
 
-**Your terminal's environment** (DEC-124). Set `login_shell` to the absolute path of your shell, such as
+**Your terminal's environment** (DEC-125). Set `login_shell` to the absolute path of your shell, such as
 `"/bin/bash"`, to give every agent (runs, review loop rounds and the [work loop](work-loop.md)) the environment it
 would have if you started it from a terminal. Before each launch Beacon runs that shell as an interactive login
 shell (`-i -l -c`) in your home directory, starting from only your identity, a system `PATH` and
@@ -947,7 +947,7 @@ The service accepts loops when it has [agent runs](#agent-runs-and-checkouts) wi
 root, the GitHub action provider, and a paired Signal whose playbook has released `builder-limits` and
 `review-limits`. Then `beacon act types` and `beacon_act_types` list `agent.review_loop`; otherwise the socket answers
 a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`,
-except from the [work loop's](work-loop.md) job (DEC-120).
+except from the [work loop's](work-loop.md) job (DEC-121).
 
 ### Start a loop
 
@@ -1057,7 +1057,7 @@ two worktrees, and the listed GitHub writes, until the deadline), and that with 
 head and a merge needs its own approval. One passkey assertion approves exactly that statement.
 
 A loop is never approved any other way: it cannot join a batch, an approve-all opening or renewal sheet or
-standing dispatch, and no supervised run but the work loop's job can propose one (DEC-120). The approval covers nothing a loop's runs propose.
+standing dispatch, and no supervised run but the work loop's job can propose one (DEC-121). The approval covers nothing a loop's runs propose.
 Beacon marks every proposal made by one of a loop's runs in its journal when it records it, and checks the mark
 again on replay. A marked proposal needs its own approval: it cannot join a batch, an opening or renewal sheet or
 standing dispatch, and replay refuses a journal whose batch or window opening lists one.
@@ -1495,7 +1495,7 @@ a different actor. The collector has a separate config, key and outbox. A missin
 leaves delivery pending and makes the questions list unavailable.
 
 The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check, and
-at once when `beacon mcp` reports that an assistant asked a question (DEC-125). It
+at once when `beacon mcp` reports that an assistant asked a question (DEC-126). It
 uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
 app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
 returns 404, Beacon reads `questions` from
@@ -1534,7 +1534,7 @@ applies, including ordinary batches for eligible merges and Slack posts. Runs Be
 playbook claims and draft decisions, restriction confirmations and questions are never covered.
 [Command permits](opencode-gate.md#answering-a-permit) proposed while a window is open are allowed without a
 click, from any agent, including runs Beacon started and the work loop, up to 30 a minute and 600 an hour; they
-never count toward or end the window's start limits (DEC-123).
+never count toward or end the window's start limits (DEC-124).
 There is no Calendar invitation action; the socket refuses `calendar.invite` as an unknown type.
 A window never opens Google action grants.
 See [what you delegate by opening a window](trust-model.md#what-beacon-authorizes-locally).
@@ -1678,7 +1678,7 @@ the configured origin), `open` (issues a browser sign-in code, not authority to 
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 `question-asked` (`{"op":"question-asked","id":"evt_…"}`) is a hint from `beacon mcp` that its assistant asked you a
 question in Signal: the service reads your questions again at once, and, if the peer is the work loop's job,
-remembers the ID to wake the loop when it is answered (DEC-125). It grants nothing and returns `{"ok":true}`.
+remembers the ID to wake the loop when it is answered (DEC-126). It grants nothing and returns `{"ok":true}`.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
 only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types,
 how it stopped and when), and refuses peers attributed to supervised runs.
@@ -1699,7 +1699,7 @@ to read Gmail or rules proposals. [`beacon act get` and `beacon act wait`](comma
 `action-status` requests and print what this tool would return; `wait` repeats the batched request, each at
 most 40 seconds, until its condition or its own deadline. Generic MCP proposals use ordinary socket intake, except that rules
 edits use the protected `rules-propose` path rather than the owner-only replacement format. MCP discovery
-omits rules for supervised connections, and Gmail for all of them but the [work loop's](work-loop.md) (DEC-122). For other peers it describes the MCP edit format for rules.
+omits rules for supervised connections, and Gmail for all of them but the [work loop's](work-loop.md) (DEC-123). For other peers it describes the MCP edit format for rules.
 
 Each MCP call opens a new same-user socket connection. Window eligibility uses the same kernel peer,
 login session, coalition and run attribution checks as CLI calls; `clientInfo.name` is only a display label.

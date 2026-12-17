@@ -420,7 +420,7 @@ func reviewLoopParamsSchema() Object {
 // validLoopProposal checks what insertion and replay require of a loop's own proposal: no
 // supervised proposer, no parent loop, no resume mark and the published statement shape.
 // validLoopProposal admits a review loop from an unattributed peer or from the work loop's job, never from
-// another supervised run (DEC-100, DEC-120). Call under the journal lock or during replay.
+// another supervised run (DEC-100, DEC-121). Call under the journal lock or during replay.
 func (j *Journal) validLoopProposal(p Proposal) bool {
 	return p.Type == ReviewLoop && (p.Peer.RunID == "" || j.workLoopJobs[p.Peer.RunID] != "") && p.Loop == "" &&
 		p.LoopRun == "" && !p.BeaconResume && p.RunnerID == "" && CheckReviewLoopParams(p.Params) == nil

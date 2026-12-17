@@ -174,7 +174,7 @@ func (d *dispatcher) windowLoop(wake <-chan struct{}) error {
 }
 
 // drainWindowPermits allows, without a click, each command permit proposed while approve-all is open
-// (DEC-123), until approve-all's permit limits are reached. A permit it cannot allow waits for the person.
+// (DEC-124), until approve-all's permit limits are reached. A permit it cannot allow waits for the person.
 func (d *dispatcher) drainWindowPermits() error {
 	h := d.handlers[approval.CommandPermit]
 	if h == nil {

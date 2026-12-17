@@ -8,7 +8,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-// Of all supervised runs, only the work loop's job may propose a review loop (DEC-120).
+// Of all supervised runs, only the work loop's job may propose a review loop (DEC-121).
 func TestWorkLoopJobProposesReviewLoops(t *testing.T) {
 	const job, other = "run_01m6a6ft00e81840g2081040g3", "run_01m6a6ft00e81840g2081040g4"
 	var attribute atomic.Value
@@ -65,7 +65,7 @@ func TestWorkLoopJobProposesReviewLoops(t *testing.T) {
 	}
 }
 
-// Of all supervised runs, only the work loop's job may propose and follow Gmail sends (DEC-122). Each one
+// Of all supervised runs, only the work loop's job may propose and follow Gmail sends (DEC-123). Each one
 // still needs its own passkey review.
 func TestWorkLoopJobProposesGmailSends(t *testing.T) {
 	const job, other = "run_01m6a6ft00e81840g2081040g3", "run_01m6a6ft00e81840g2081040g4"
@@ -142,7 +142,7 @@ func TestWorkLoopJobProposesGmailSends(t *testing.T) {
 	}
 }
 
-// beacon mcp reports a question its assistant asked, with the peer's job; a malformed ID is refused (DEC-125).
+// beacon mcp reports a question its assistant asked, with the peer's job; a malformed ID is refused (DEC-126).
 func TestQuestionAskedReportsThePeersJob(t *testing.T) {
 	const job = "run_01m6a6ft00e81840g2081040g3"
 	type asked struct{ run, id string }

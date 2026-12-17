@@ -8,7 +8,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/opencodeserver"
 )
 
-// WorkLoopView is the Work loop page's snapshot (DEC-112). Entry text is agent output: templates escape it
+// WorkLoopView is the Work loop page's snapshot (DEC-113). Entry text is agent output: templates escape it
 // and label it untrusted.
 type WorkLoopView struct {
 	Checkout, Model, Agent string
