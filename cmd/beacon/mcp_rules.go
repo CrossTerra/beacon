@@ -171,7 +171,7 @@ func signalMCPReadTool(name string) bool {
 	switch name {
 	case "get_answer", "get_event", "get_instruction_history", "get_instructions",
 		"get_journal", "get_person_note", "get_playbook", "get_project", "get_queue",
-		"get_routine", "get_runners", "get_seal_policy", "get_state", "get_thread_context",
+		"get_routine", "get_runners", "get_seal_policy", "get_state", "get_story", "get_thread_context",
 		"list_identities", "list_people", "list_unfiled", "read_log", "search":
 		return true
 	default:

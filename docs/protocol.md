@@ -63,6 +63,11 @@ as unavailable. Neither is required for pairing. No Beacon feature uses them yet
 call, an assistant's `get_attention` call is forwarded like any other tool call through `beacon mcp`, and
 Beacon reports no capability gap when a server omits either name.
 
+`story.get` describes Signal's `get_story` tool and `GET /api/story` route: an item's threads by prescribed rules,
+each with its state, and one merged timeline (Signal plan 13.08). It is read-only and not required for pairing.
+`beacon mcp` forwards `get_story` as a known read, so a client sees its read-only hint; Beacon reports no capability
+gap when a server omits it.
+
 A capability is an availability hint, never authority. Advertising one never relaxes a check,
 widens egress, skips a passkey, enables an approval window, or changes what Beacon sends. Missing
 support can only make a feature unavailable.
