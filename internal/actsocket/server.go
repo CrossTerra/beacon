@@ -88,6 +88,9 @@ type Options struct {
 	Proposed func(approval.Action)
 	// WindowProposed queues only durable proposals with verified window evidence. It must not block.
 	WindowProposed func(string)
+	// QuestionAsked hears that a peer's assistant asked the person a question in Signal, with the peer's
+	// supervisor job (empty if none) and the question's event ID. It must not block.
+	QuestionAsked func(run, id string)
 	// LogPreflight writes the review_preflight line for a refused or cancelled provider intake. The service
 	// limits these lines separately from review's and coalesces repeats.
 	LogPreflight func(*approval.ReviewTiming, bool)
@@ -420,6 +423,20 @@ func (s *Server) handle(ctx context.Context, peer approval.PeerLabel, o approval
 			return s.sessions.diagnostic(s.inspectWindowPeer(p, peer))
 		}
 		return failure("unavailable")
+	case "question-asked":
+		// beacon mcp reports a question its assistant asked, so Beacon can show it and, for the work loop,
+		// wake it when it is answered (DEC-125). It is a hint: the ID is read from Signal, not trusted.
+		if err := approval.CheckKeys(o, "", "op", "id"); err != nil {
+			return journalError(err)
+		}
+		id, _ := o["id"].(string)
+		if !approval.ValidID(id, "evt") {
+			return invalid("/id")
+		}
+		if s.opts.QuestionAsked != nil {
+			s.opts.QuestionAsked(peer.RunID, id)
+		}
+		return approval.Object{"ok": true}
 	case "approval-attention":
 		if len(o) != 1 {
 			return invalid("")

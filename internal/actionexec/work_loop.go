@@ -69,6 +69,32 @@ type workLoop struct {
 	cost                   float64
 	entries                []opencodeserver.Entry
 	cancel                 context.CancelFunc
+	asked                  map[string]bool // questions the loop asked the person that are still open (DEC-125)
+	answered               []string        // its questions that left the person's inbox, for the next wake-up
+}
+
+// QuestionAsked records a question a process of the given supervisor job asked the person. Only the running
+// loop's own questions are kept.
+func (h *WorkLoopHandler) QuestionAsked(job, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l := h.loop; l != nil && job != "" && l.job == job && l.state != "stopped" {
+		if l.asked == nil {
+			l.asked = make(map[string]bool)
+		}
+		l.asked[id] = true
+	}
+}
+
+// QuestionEnded hears that a question left the person's inbox: answered, or withdrawn. If the loop asked it,
+// the next wake-up names it (DEC-125).
+func (h *WorkLoopHandler) QuestionEnded(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l := h.loop; l != nil && l.asked[id] {
+		delete(l.asked, id)
+		l.answered = append(l.answered, id)
+	}
 }
 
 // WorkLoopHandler starts and stops the person's work loop (DEC-112). It shares the run handler's
@@ -541,17 +567,37 @@ func (h *WorkLoopHandler) wake(ctx context.Context, loop *workLoop) {
 			}
 			news = append(news, fmt.Sprintf("%s (%s) %s", v.ID, v.Type, status))
 		}
+		h.mu.Lock()
+		answered := loop.answered
+		loop.answered = nil
+		h.mu.Unlock()
+		var parts []string
+		if len(news) > 0 {
+			parts = append(parts, "proposals you made have ended: "+strings.Join(news, "; ")+". Check them with beacon_action_status and carry on.")
+		}
+		if len(answered) > 0 {
+			parts = append(parts, "Questions you asked were answered or withdrawn: "+strings.Join(answered, ", ")+". Read them with get_answer and carry on.")
+		}
+		if len(parts) > 0 && len(news) == 0 {
+			parts[0] = "q" + parts[0][1:]
+		}
 		text := ""
 		switch {
-		case len(news) > 0:
-			text = "Beacon: proposals you made have ended: " + strings.Join(news, "; ") + ". Check them with beacon_action_status and carry on."
+		case len(parts) > 0:
+			text = "Beacon: " + strings.Join(parts, " ")
 		case interval > 0 && now.Sub(quiet) >= interval:
 			text = "Beacon: " + interval.String() + " passed with nothing new. Look for work."
 		}
 		if text == "" {
 			continue
 		}
-		if _, err := loop.client.Prompt(ctx, loop.session, text, opencodeserver.Queue); err == nil {
+		_, err := loop.client.Prompt(ctx, loop.session, text, opencodeserver.Queue)
+		if err != nil && len(answered) > 0 {
+			h.mu.Lock()
+			loop.answered = append(answered, loop.answered...) // say it on the next try
+			h.mu.Unlock()
+		}
+		if err == nil {
 			quiet = now
 			h.record(loop, opencodeserver.Entry{At: now.UTC(), Kind: opencodeserver.Sent, Status: "beacon", Text: text})
 		}

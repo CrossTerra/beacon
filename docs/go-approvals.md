@@ -1494,7 +1494,8 @@ exact Signal/app binding in the unattended vault. A cutover must rotate the exis
 a different actor. The collector has a separate config, key and outbox. A missing or unreadable approval-app key
 leaves delivery pending and makes the questions list unavailable.
 
-The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check. It
+The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check, and
+at once when `beacon mcp` reports that an assistant asked a question (DEC-125). It
 uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
 app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
 returns 404, Beacon reads `questions` from
@@ -1675,6 +1676,9 @@ the configured origin), `open` (issues a browser sign-in code, not authority to 
 (matches a parsed command against the [command rules](opencode-gate.md#command-rules), for any admitted peer). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
+`question-asked` (`{"op":"question-asked","id":"evt_…"}`) is a hint from `beacon mcp` that its assistant asked you a
+question in Signal: the service reads your questions again at once, and, if the peer is the work loop's job,
+remembers the ID to wake the loop when it is answered (DEC-125). It grants nothing and returns `{"ok":true}`.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
 only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types,
 how it stopped and when), and refuses peers attributed to supervised runs.

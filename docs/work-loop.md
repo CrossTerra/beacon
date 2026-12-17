@@ -91,6 +91,10 @@ own journal (DEC-115):
 
 - proposals the loop made that have ended: their IDs, types and outcomes (a run's finish or failure, a review
   loop's outcome, or a final status such as `declined`), asking it to check them with `beacon_action_status`;
+- questions the loop asked you that were answered or withdrawn: their IDs only, asking it to read them with
+  `get_answer` (DEC-125). When the loop's `beacon mcp` relays a successful `ask_question`, it tells the service
+  the question's ID; the service keeps it for the running loop's job. An answer you give in Beacon wakes the loop
+  at once; one given in Signal, or a withdrawal, when Beacon's next read of your questions no longer lists it;
 - otherwise, once the wake interval has passed with nothing new, a message that the time passed and to look for
   work.
 

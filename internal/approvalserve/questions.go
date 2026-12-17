@@ -16,6 +16,10 @@ type questionPoller struct {
 	peer   *signalPeer
 	read   func(context.Context) ([]approval.OpenQuestion, error)
 	notify func(context.Context, string)
+	// ended hears each question that leaves the inbox: answered here, or gone from Signal's inbox on a
+	// successful read (answered there, or withdrawn). It may hear one twice. It must not block.
+	ended  func(id string)
+	now    chan struct{} // a request to read again without waiting for the interval
 	mu     sync.Mutex
 	latest *[]approval.OpenQuestion // immutable once published; nil when unavailable
 	closed map[string]bool          // terminal answers during the in-flight read, if any
@@ -41,7 +45,18 @@ func (p *questionPoller) snapshot() ([]approval.OpenQuestion, bool) {
 	return nil, false
 }
 
+// checkNow asks the poller to read Signal's inbox again soon, as when an assistant has just asked a question.
+func (p *questionPoller) checkNow() {
+	select {
+	case p.now <- struct{}{}:
+	default:
+	}
+}
+
 func (p *questionPoller) remove(id string) {
+	if p.ended != nil {
+		p.ended(id)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed != nil {
@@ -76,6 +91,8 @@ func (p *questionPoller) run(ctx context.Context) error {
 		case <-timer.C:
 		case <-changed:
 			timer.Stop()
+		case <-p.now:
+			timer.Stop()
 		}
 	}
 	return nil
@@ -106,6 +123,13 @@ func (p *questionPoller) refresh(ctx context.Context) {
 	for _, q := range questions {
 		seen[q.ID] = true
 		newQuestion = newQuestion || !p.seen[q.ID]
+	}
+	if p.ended != nil {
+		for id := range p.seen {
+			if !seen[id] {
+				p.ended(id)
+			}
+		}
 	}
 	p.seen = seen
 	if p.notify != nil && newQuestion {

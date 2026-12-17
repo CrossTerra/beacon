@@ -299,7 +299,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		peer.start(ctx, opts.StateDir, s.Origin, s.Person)
 		policy := peer.policy()
 		read := s.QuestionReader(opts.StateDir)
-		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer}
+		questions = &questionPoller{read: func(ctx context.Context) ([]approval.OpenQuestion, error) { return read(policy.Context(ctx)) }, notify: opts.Notify, peer: peer,
+			now: make(chan struct{}, 1)}
+		if workLoop != nil {
+			questions.ended = workLoop.QuestionEnded // the loop hears when its questions are answered (DEC-125)
+		}
 		desk.SetQuestions(questions.snapshot)
 		send := s.QuestionSender(opts.StateDir)
 		desk.SetQuestionAnswers(func(ctx context.Context, f approval.FrozenQuestionAnswer, credential []byte, at time.Time) approval.QuestionSendResult {
@@ -462,7 +466,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 			wakeWindow() // approve-all may allow it (DEC-123)
 		}
 	}
-	socketOpts := actsocket.Options{Origin: opts.Origin,
+	questionAsked := func(run, id string) {
+		if questions != nil {
+			questions.checkNow() // show it in Beacon without waiting for the next poll
+		}
+		if workLoop != nil {
+			workLoop.QuestionAsked(run, id)
+		}
+	}
+	socketOpts := actsocket.Options{Origin: opts.Origin, QuestionAsked: questionAsked,
 		Enabled: enabled, Now: opts.Now, RunModels: runModels, Proposed: proposed, ResumeDelivery: resumeDelivery, WindowProposed: windowProposed,
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,

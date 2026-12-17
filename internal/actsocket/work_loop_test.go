@@ -141,3 +141,38 @@ func TestWorkLoopJobProposesGmailSends(t *testing.T) {
 		}
 	}
 }
+
+// beacon mcp reports a question its assistant asked, with the peer's job; a malformed ID is refused (DEC-125).
+func TestQuestionAskedReportsThePeersJob(t *testing.T) {
+	const job = "run_01m6a6ft00e81840g2081040g3"
+	type asked struct{ run, id string }
+	got := make(chan asked, 2)
+	dir, _ := fixture(t, Options{
+		QuestionAsked: func(run, id string) { got <- asked{run, id} },
+		Attribute:     func(int) (string, error) { return job, nil },
+	}, socketLimits, false)
+	call := func(request object) object {
+		t.Helper()
+		b, err := Call(t.Context(), dir, request, 0)
+		check(t, err)
+		out, err := approval.ParseObject(b)
+		check(t, err)
+		return out
+	}
+	const id = "evt_01ma0wx349f00tps57vdj7v1bb"
+	if out := call(object{"op": "question-asked", "id": id}); out["ok"] != true {
+		t.Fatalf("reply %v", out)
+	}
+	if a := <-got; a.run != job || a.id != id {
+		t.Fatalf("heard %+v", a)
+	}
+	for _, bad := range []object{{"op": "question-asked", "id": "apr_01ma0wx349f00tps57vdj7v1bb"}, {"op": "question-asked"},
+		{"op": "question-asked", "id": id, "extra": true}} {
+		if out := call(bad); out["error"] == nil {
+			t.Fatalf("%v accepted: %v", bad, out)
+		}
+	}
+	if len(got) != 0 {
+		t.Fatal("a refused report reached the service")
+	}
+}

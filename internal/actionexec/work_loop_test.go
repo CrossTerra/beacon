@@ -248,6 +248,27 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 			t.Fatal("a wake-up named another proposal or copied the note")
 		}
 	}
+	// A question the loop asked wakes it when it is answered; another job's question does not (DEC-125).
+	const asked, othersQuestion = "evt_01ma0wx349f00tps57vdj7v1bb", "evt_01ma0wx349f00tps57vdj7v1bc"
+	h.QuestionAsked(job, asked)
+	h.QuestionAsked("run_01m6a6ft00e81840g2081040g9", othersQuestion)
+	h.QuestionEnded(othersQuestion)
+	h.QuestionEnded(asked)
+	h.QuestionEnded(asked) // heard twice, said once
+	answerText := "Beacon: questions you asked were answered or withdrawn: " + asked + ". Read them with get_answer and carry on."
+	waitFor("the answer wake-up", func(s WorkLoopStatus) bool {
+		for _, e := range s.Entries {
+			if e.Text == "fake reply to: "+answerText {
+				return true
+			}
+		}
+		return false
+	})
+	for _, e := range h.Status().Entries {
+		if strings.Contains(e.Text, othersQuestion) {
+			t.Fatal("a wake-up named another job's question")
+		}
+	}
 	// The transcript says what Beacon posted and who wrote it.
 	sent := map[string]string{}
 	for _, e := range h.Status().Entries {
@@ -255,7 +276,8 @@ func TestWorkLoopStartsServesAndStops(t *testing.T) {
 			sent[e.Text] = e.Status
 		}
 	}
-	if sent[WorkLoopOpening] != "beacon" || sent["Work on the flaky test first."] != "person" || sent[wakeText] != "beacon" || len(sent) != 3 {
+	if sent[WorkLoopOpening] != "beacon" || sent["Work on the flaky test first."] != "person" || sent[wakeText] != "beacon" ||
+		sent[answerText] != "beacon" || len(sent) != 4 {
 		t.Fatalf("sent entries %v", sent)
 	}
 	h.mu.Lock()
