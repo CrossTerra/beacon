@@ -185,3 +185,15 @@ test("cli runs the Beacon binary with the command on standard input", async () =
   assert.equal(problem, "fixture problem")
   assert.deepEqual(out, { args: "act command-check", input: { program: "gh" } })
 })
+
+test("cli survives a Beacon that exits without reading its input", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-epipe-"))
+  const bin = join(dir, "beacon")
+  writeFileSync(bin, "#!/bin/sh\necho '{\"ok\":true}'\nexit 3\n")
+  chmodSync(bin, 0o700)
+  for (let i = 0; i < 5; i++) {
+    const { code, out } = await cli(bin, "")(["act", "command-check"], "x".repeat(2 << 20))
+    assert.equal(code, 3)
+    assert.deepEqual(out, { ok: true })
+  }
+})

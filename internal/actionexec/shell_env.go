@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -37,7 +38,8 @@ func LoginShellEnv(ctx context.Context, shell, home, user string) ([]string, err
 	marker := "__BEACON_ENV_" + hex.EncodeToString(nonce) + "__"
 	ctx, cancel := context.WithTimeout(ctx, loginShellWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-i", "-l", "-c", `printf '\0%s\0' `+marker+`; exec /usr/bin/env -0`)
+	// The marker is its own line, printed without a NUL: some shells' printf stops at one.
+	cmd := exec.CommandContext(ctx, shell, "-i", "-l", "-c", `printf '\n%s\n' `+marker+`; exec /usr/bin/env -0`)
 	cmd.Env = []string{"HOME=" + home, "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell,
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=xterm-256color"}
 	cmd.Dir = home
@@ -48,14 +50,24 @@ func LoginShellEnv(ctx context.Context, shell, home, user string) ([]string, err
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
-	if out.over {
-		return nil, ErrLoginShell
-	}
-	_, printed, found := bytes.Cut(out.Bytes(), []byte("\x00"+marker+"\x00"))
-	if !found || err != nil && !errors.As(err, new(*exec.ExitError)) || ctx.Err() != nil {
-		return nil, ErrLoginShell
+	_, printed, found := bytes.Cut(out.Bytes(), []byte("\n"+marker+"\n"))
+	var exited *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return nil, loginShellError("timed out")
+	case out.over:
+		return nil, loginShellError("printed too much")
+	case err != nil && !errors.As(err, &exited):
+		return nil, loginShellError(fmt.Sprintf("could not run: %v", err))
+	case !found:
+		return nil, loginShellError(fmt.Sprintf("printed no environment (exit status %d)", cmd.ProcessState.ExitCode()))
 	}
 	return shellEnvironment(printed, home, user), nil
+}
+
+// loginShellError says why, in fixed words: never anything the profile printed.
+func loginShellError(why string) error {
+	return fmt.Errorf("%w: the login shell %s", ErrLoginShell, why)
 }
 
 // shellEnvironment parses env -0 output and applies Beacon's overrides.

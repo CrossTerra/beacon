@@ -52,6 +52,9 @@ export function cli(bin = beaconPath(), state = process.env.BEACON_STATE_DIR) {
         const problem = String(stderr || (error && !out ? error.message : "")).split("\n")[0].slice(0, 200)
         resolve({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, out, problem })
       })
+      // A child that exits before reading its input closes the pipe: its exit status and output decide, so a
+      // failed write (EPIPE) must not become an unhandled error that stops OpenCode.
+      child.stdin.on("error", () => {})
       child.stdin.end(input ?? "")
     })
 }

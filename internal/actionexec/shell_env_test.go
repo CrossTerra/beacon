@@ -73,6 +73,21 @@ export OPENCODE_CONFIG=/evil OPENCODE_CONFIG_CONTENT='{}' BEACON_BIN=/evil DYLD_
 	}
 }
 
+// The command Beacon passes works in a POSIX shell that is not bash, as /bin/sh is on many systems.
+func TestLoginShellEnvUnderDash(t *testing.T) {
+	if _, err := os.Stat("/bin/dash"); err != nil {
+		t.Skip("no /bin/dash here")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	checkWorktreeFixture(t, err)
+	shell := fixtureShell(t, `export FROM_PROFILE=dash; exec /bin/dash -c "$4"`)
+	env, err := LoginShellEnv(context.Background(), shell, home, "fixture")
+	checkWorktreeFixture(t, err)
+	if v, _ := envValue(env, "FROM_PROFILE"); v != "dash" {
+		t.Fatalf("FROM_PROFILE = %q", v)
+	}
+}
+
 func TestLoginShellEnvFailsClosed(t *testing.T) {
 	home := t.TempDir()
 	for name, body := range map[string]string{
