@@ -115,6 +115,20 @@ func TestCommandPermitIsApprovedWithoutTheVault(t *testing.T) {
 			t.Fatalf("%s is %s", id, v.Status)
 		}
 	}
+	// Answered permits leave Needs you; Incoming names each command, without the gate's "holding" text.
+	home := s.request("GET", "/", nil)
+	home.AddCookie(cookie)
+	w := request(s, home)
+	expectStatus(t, w, http.StatusOK)
+	body := w.Body.String()
+	for _, want := range []string{"Allow a command · gh pr merge", "12 · --repo o/r · --squash · in /work/repo", "Allow a command · gh pr close", "3 · in /work/repo"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("Incoming lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "is holding this command") {
+		t.Fatal("Incoming still says the gate is holding an answered command")
+	}
 }
 
 func TestCommandPermitsBatchOnlyWithEachOther(t *testing.T) {

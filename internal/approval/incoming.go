@@ -32,6 +32,7 @@ type IncomingItem struct {
 	BatchEligible, WindowEligible   bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
+	Permit                          Object // a command permit's parsed command, for the row's title and summary
 }
 
 type IncomingMerge struct {
@@ -136,6 +137,10 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 		draft := s.incomingDraft
 		item.Excerpt, item.SlackSpecial = draft.excerpt, draft.special
 		item.Reason = draft.reason
+		if s.Type == CommandPermit {
+			// The gate's fixed reason says it is holding the command, which is wrong once answered.
+			item.Permit, item.Reason = cloneParams(s.Params), ""
+		}
 		if s.Type != Rules {
 			item.Agent = displayExcerpt(normalizeDisplay(s.Agent), 1, 200)
 		}

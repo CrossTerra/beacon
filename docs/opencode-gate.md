@@ -45,7 +45,8 @@ proposals it was waiting on.
 A `command.permit` is a local action (DEC-111). It performs nothing outside Beacon and releases no credential:
 executed means the person allowed the gate to run that one command in the session holding it.
 
-- **Needs you** shows "Allow a command · gh pr merge" with the arguments, options and folder on one line. The
+- **Needs you**, and **Incoming** once answered, show "Allow a command · gh pr merge" with the arguments, options
+  and folder on one line. The
   review shows the program and subcommand, then one line per argument and option (a flag shows as `(on)`), the
   folder, and the command as written, all escaped as untrusted text. An embedded command shows the code it runs.
 - **Allow once** takes a fresh, user-verified passkey assertion bound to the frozen permit's hash. It is a
