@@ -11,7 +11,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-// CommandPermitHandler approves command.permit proposals from the OpenCode gate (DEC-111). A permit
+// CommandPermitHandler approves command.permit proposals from the OpenCode gate (DEC-112). A permit
 // performs nothing outside Beacon: its handler records that the person allowed the command, and the
 // gate, waiting on the proposal, lets the command run in its own process. It never opens or holds a
 // credential and is approved without the write vault.

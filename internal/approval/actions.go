@@ -344,7 +344,7 @@ type Request struct {
 func (r Request) WindowEligible() bool { return r.Type.WindowEligible() && !r.ApprovalRequired }
 
 // BatchEligible reports whether this proposal can share an ordinary batch assertion. Command permits
-// share a batch only with each other: they are approved without the write vault (DEC-111).
+// share a batch only with each other: they are approved without the write vault (DEC-112).
 func (r Request) BatchEligible() bool {
 	return !r.ApprovalRequired && !r.WhenReady() && (r.Type == Merge || r.Type == Post || r.Type == CommandPermit)
 }
@@ -520,6 +520,8 @@ type Resolved struct {
 	HubSpotReview                  *HubSpotReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
+	// Busy is set for a run whose checkout another run or loop holds. Approving it queues it.
+	Busy *CheckoutBusy
 	// A review loop's released limits texts and local directory identities, for FreezeLoop.
 	Limits      *ReviewLoopLimits
 	Directories *ReviewLoopDirectories

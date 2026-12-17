@@ -29,15 +29,16 @@ type held struct {
 	target           string // nonempty only for a separate settings assertion
 	google           string // Google setup generation, never a generic credential save
 	disconnectGoogle bool
-	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-111).
+	// presence marks an approval of command permits only: verified presence, no PRF or write vault (DEC-112).
 	presence bool
 	// rule is the command rule the assertion also binds, saved once the approval is recorded.
-	rule     *commandgate.Rule
-	window   *approval.WindowGrant
-	expires  time.Time
-	pin      io.Closer
-	pins     []io.Closer
-	fromList bool // presentation only; never used to authorize a write
+	rule        *commandgate.Rule
+	window      *approval.WindowGrant
+	expires     time.Time
+	pin         io.Closer
+	pins        []io.Closer
+	queueIfBusy []bool // item order; only true if its frozen card displays the queue notice
+	fromList    bool   // presentation only; never used to authorize a write
 }
 
 type operation uint8
@@ -92,6 +93,7 @@ type approvalCard struct {
 	FromList                       bool
 	Loop                           *loopStatement
 	Command                        *commandView
+	QueueIfBusy                    bool
 }
 
 // Allow ten actions averaging six seconds, or two averaging thirty on a busy machine.
@@ -273,6 +275,15 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			}
 			return
 		}
+		if code, final := approval.FinalRunRefusal(err); final && p.Type == approval.Run {
+			// Approving cannot lift this refusal, so the request does not stay waiting on a passkey.
+			r := approval.Refusal{Code: code, Detail: approval.PreflightExplanation(code)}
+			if s.refuseFinal(p, code) {
+				r.Detail += " Beacon closed this request; it was not approved or attempted"
+			}
+			freezeRefused(w, timing, r, false)
+			return
+		}
 		if err != nil {
 			freezeRefused(w, timing, err, timing.Deadline)
 			return
@@ -306,11 +317,13 @@ func (s *Site) freeze(w http.ResponseWriter, r *http.Request, sess session) {
 			return
 		}
 		item.items = append(item.items, f)
+		queueIfBusy := p.Type == approval.Run && resolved.Pin != nil && resolved.Busy != nil
+		item.queueIfBusy = append(item.queueIfBusy, queueIfBusy)
 		hashes = append(hashes, f.Hash)
 		cards = append(cards, approvalCard{Type: p.Type, Frozen: f,
 			AccountLabel: resolved.AccountLabel, DestinationLabel: resolved.DestinationLabel,
 			Destination: fields(f.Destination), Facts: fields(resolved.Facts), Fields: fields(f.Params), Exact: string(b),
-			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview, HubSpotReview: resolved.HubSpotReview, FromList: item.fromList})
+			SlackPreview: slackDraft(p.Type, f.Params), RulesReview: resolved.RulesReview, GmailReview: resolved.GmailReview, HubSpotReview: resolved.HubSpotReview, FromList: item.fromList, QueueIfBusy: queueIfBusy})
 		if p.Type == approval.ReviewLoop {
 			cards[len(cards)-1].Loop = loopView(nil, &f)
 		}
@@ -802,7 +815,11 @@ func (s *Site) commitApproval(item held, key []byte) error {
 		if len(item.items) == 1 {
 			pins = []io.Closer{item.pin}
 		}
-		return s.actions.Approve(item.items, item.credential, batchChallenge, key, pins)
+		reviewed := make([]ApprovalPin, len(pins))
+		for i, pin := range pins {
+			reviewed[i] = ApprovalPin{Pin: pin, QueueIfBusy: i < len(item.queueIfBusy) && item.queueIfBusy[i]}
+		}
+		return s.actions.Approve(item.items, item.credential, batchChallenge, key, reviewed)
 	}
 	// A trusted resolver with no dispatcher can only record an approval.
 	j, ok := s.journal.(interface {
@@ -835,7 +852,9 @@ func renderRefusal(w http.ResponseWriter, operation string, r approval.Refusal) 
 // taken in between, to the same place as one refused by the peek.
 func refusedAfterUse(w http.ResponseWriter, operation string, err error, again string) {
 	r := reviewRefusal(err)
-	if r.Code != "busy" {
+	if approval.IsCheckoutBusy(err) {
+		r.Detail = "The checkout became busy after review. Nothing was approved; start a new review to see the queue notice"
+	} else if r.Code != "busy" {
 		again = ""
 	}
 	renderRefusalAgain(w, operation, r, again)

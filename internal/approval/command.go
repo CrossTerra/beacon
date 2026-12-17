@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// CommandPermit lets the OpenCode gate run one held command (DEC-111). It performs nothing outside Beacon
+// CommandPermit lets the OpenCode gate run one held command (DEC-112). It performs nothing outside Beacon
 // and releases no credential.
 const CommandPermit Action = "command.permit"
 

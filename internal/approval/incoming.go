@@ -32,6 +32,7 @@ type IncomingItem struct {
 	BatchEligible, WindowEligible   bool
 	WindowSequence                  int64
 	WindowEvent                     *WindowEvent
+	Queued                          bool // an approved run waiting for its checkout
 }
 
 type IncomingMerge struct {
@@ -162,6 +163,12 @@ func (j *Journal) Incoming(at time.Time) (IncomingSnapshot, error) {
 			} else {
 				item.FailureCode = incomingFailureCode(code, false)
 			}
+		}
+		if s.Status == RunRefused {
+			item.FailureCode = incomingFailureCode(s.TransitionReason, false)
+		}
+		if s.Type == Run && s.Status == "approved" && s.runQueued {
+			item.Queued = true
 		}
 		if s.Type == Post && s.Status == "executed" && s.Outcome != nil &&
 			(s.Outcome.ConfirmedBy == "reply" || s.Outcome.ConfirmedBy == "read_back") && slackNative.matches(s.Outcome.Native) {

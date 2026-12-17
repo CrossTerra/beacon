@@ -36,7 +36,8 @@ type detail struct {
 	Loop                         *loopStatement
 	LoopModels                   []loopModelChoice
 	Command                      *commandView
-	ClickAllow                   bool // approve-all is open and this passkey session may allow the permit once
+	ClickAllow                   bool   // approve-all is open and this passkey session may allow the permit once
+	FinalRefusal                 string // why approving cannot help: the explanation of a final refusal
 }
 
 // WriteTokenBugbot reports a merge wait whose Bugbot result is read only with the write token.
@@ -102,6 +103,14 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	if v.Status == "pending" {
 		model.WindowControls = s.windowControls(v.ID, at, sess)
 		model.Review = model.Review && !model.WindowControls.Covered
+		if v.Type == approval.Run && approval.IsFinalRunRefusal(v.WindowPreflightCode) {
+			// Approving cannot help a run whose last check found a final refusal.
+			model.Review = false
+			model.FinalRefusal = approval.PreflightExplanation(v.WindowPreflightCode)
+		}
+	}
+	if v.Status == approval.RunRefused {
+		model.FinalRefusal = approval.PreflightExplanation(v.TransitionReason)
 	}
 	// A run Beacon proposed to resume keeps the interrupted run's model (DEC-89).
 	if model.Review && v.Type == approval.Run && !v.BeaconResume && len(s.actions.RunModels) != 0 {

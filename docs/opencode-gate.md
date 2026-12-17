@@ -1,7 +1,7 @@
 # The OpenCode gate
 
 The gate is an OpenCode server plugin shipped in [`integrations/opencode-gate/`](../integrations/opencode-gate/)
-(DEC-111, [phase 18](../plans/phase-18.md)). Agents run with the person's own logins, so the gate checks each shell
+(DEC-112, [phase 18](../plans/phase-18.md)). Agents run with the person's own logins, so the gate checks each shell
 command before it runs and holds the ones on its catch list until a rule or the person allows them. It is enforced
 in code, inside OpenCode, rather than by instructions to the agent.
 
@@ -38,7 +38,7 @@ proposals it was waiting on.
 
 ## Answering a permit
 
-A `command.permit` is a local action (DEC-111). It performs nothing outside Beacon and releases no credential:
+A `command.permit` is a local action (DEC-112). It performs nothing outside Beacon and releases no credential:
 executed means the person allowed the gate to run that one command in the session holding it.
 
 - **Needs you** shows "Allow a command · gh pr merge" with the arguments, options and folder on one line. The

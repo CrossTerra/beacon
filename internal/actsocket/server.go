@@ -80,7 +80,7 @@ type Options struct {
 	ShowRules    func(context.Context) (approval.Object, error)
 	PrepareRules func(context.Context, approval.Object) (params approval.Object, summary, widens []string, err error)
 	// CheckCommand matches a command the OpenCode gate parsed against the person's command rules and
-	// returns the matching rule's ID, or "" (DEC-111). Nil answers unavailable.
+	// returns the matching rule's ID, or "" (DEC-112). Nil answers unavailable.
 	CheckCommand func(approval.Command) (string, error)
 	// ResumeDelivery wakes the ordered sender. It does not approve a proposal or dispatch an action.
 	ResumeDelivery func()
@@ -681,6 +681,10 @@ func (s *Server) store(ctx context.Context, peer approval.PeerLabel, o approval.
 		if _, continuing := r.Params["continue"]; continuing && !s.opts.RunContinue {
 			return failure("continue_disabled")
 		}
+		// A continue no later state can make valid is refused before anything is recorded.
+		if err := s.journal.CheckRunContinuation(r.Params, peer); err != nil {
+			return journalError(err)
+		}
 		if _, requested := r.Params["worktree"]; requested && (s.opts.RunWorktreeAllowed == nil || !s.opts.RunWorktreeAllowed(r.Params)) {
 			return failure("worktree_root_unconfigured")
 		}
@@ -876,6 +880,12 @@ func actionStatus(p approval.View) approval.Object {
 	switch p.Type {
 	case approval.Run:
 		out["runner_id"] = p.RunnerID
+		if p.Status == approval.RunRefused && approval.IsFinalRunRefusal(p.TransitionReason) {
+			out["refusal"] = p.TransitionReason
+		}
+		if p.QueuedRunExpired() {
+			out["reason"] = p.TransitionReason
+		}
 		switch p.RunOutcome.Kind { // RunnerState can already be closed; the outcome survives cleanup.
 		case approval.RunnerFinished:
 			out["runner_event"] = "app.runner.finished"
@@ -895,7 +905,7 @@ func actionStatus(p approval.View) approval.Object {
 			out["loop"] = loopStatus(p)
 		}
 	case approval.CommandPermit:
-		// The person's decline note goes back to the gate, which shows it to the agent (DEC-111).
+		// The person's decline note goes back to the gate, which shows it to the agent (DEC-112).
 		if p.Status == "declined" && p.DeclineNote != "" {
 			out["note"] = p.DeclineNote
 		}
@@ -1225,6 +1235,12 @@ func (s *Server) projectActionStatus(r actionStatusRead) approval.Object {
 		out["waiting_on"] = "passkey"
 		if r.p.WindowPreflightCode != "" {
 			out["preflight_code"] = r.p.WindowPreflightCode
+		}
+	} else if w := r.p.CheckoutWait; w != nil {
+		out["waiting_on"] = "checkout"
+		// Name the holding run only to a caller that could already read it: the same owner.
+		if w.HolderRunner != "" && w.HolderOwner == r.p.Peer.RunID {
+			out["checkout_holder"] = w.HolderRunner
 		}
 	}
 	return out

@@ -429,7 +429,17 @@ func TestServeAgentRunContinuationRequiresOptIn(t *testing.T) {
 	enableRunContinuation(t, dir)
 	signInBrowser(t, opts)
 	checkAdvertised(true)
-	proposeContinuation(t, dir, "a", "", prior)
+	// An earlier run this journal never recorded can never become continuable: intake refuses it.
+	before, err = os.ReadFile(path)
+	must(t, err)
+	if wire := submitContinuation(t, dir, "a", "", prior); string(wire) != `{"error":"continue_unknown"}` {
+		t.Fatalf("expected continue_unknown, got %s", wire)
+	}
+	after, err = os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("refused continuation changed the journal")
+	}
 }
 
 func TestServeAdvertisesAgentRunOnlyWithInstalledRunSettings(t *testing.T) {
@@ -669,7 +679,10 @@ func TestServeAgentRunsUseSeparateAssertionsAndPinnedCheckouts(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(opts.StateDir, "runs", first.Runner, "prompt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("frozen stdin had a pathname while the run was active")
 	}
-	web.freezeRun(alias, "", 409)
+	// A checkout in use no longer refuses review: approving queues the run until the checkout is free.
+	if page := web.freezeRun(alias, "", 200); !strings.Contains(page, "Checkout in use by "+first.Runner) {
+		t.Fatalf("review of a run on a busy checkout did not say it would queue: %s", page)
+	}
 	page = web.freezeRun(second, "", 200)
 	web.request(http.MethodPost, "/approve", web.form(key, prf, page), 200)
 	secondCall := waitInvocation(t, b)
@@ -756,7 +769,10 @@ func TestServeShutdownPreservesLeaderReportWhileDescendantDrains(t *testing.T) {
 	waitInvocation(t, dir)
 	must(t, os.WriteFile(filepath.Join(dir, "finish"), nil, 0o600))
 	web.waitFor(p.ID, "<code>runner_finished</code>")
-	web.freezeRun(alias, "", 409) // successful leader, still a live checkout claim
+	// A successful leader with a live checkout claim still holds the checkout.
+	if page := web.freezeRun(alias, "", 200); !strings.Contains(page, "Checkout in use by "+p.Runner) {
+		t.Fatalf("review did not say the checkout is still in use: %s", page)
+	}
 	stop()
 	j, err := approval.OpenJournal(opts.StateDir, opts.Now(), "")
 	must(t, err)
@@ -791,10 +807,9 @@ func TestServeStopsAnActiveRunWithoutStartingAnything(t *testing.T) {
 	if !strings.Contains(page, "<code>stopped</code>") {
 		t.Fatal("manual stop reason not recorded")
 	}
-	next := proposeContinuation(t, opts.StateDir, "a", "", p.Runner)
-	web.runCSRF(next)
-	if page := web.freezeRun(next, "", 409); !strings.Contains(page, "continue_no_session") {
-		t.Fatal("a closed run without an OpenCode session was not refused")
+	// A closed run without an OpenCode session can never be continued: intake refuses it.
+	if wire := submitContinuation(t, opts.StateDir, "a", "", p.Runner); string(wire) != `{"error":"continue_no_session"}` {
+		t.Fatalf("a closed run without an OpenCode session was not refused: %s", wire)
 	}
 }
 
@@ -826,14 +841,22 @@ func TestServeContinuesClosedRunAfterRestart(t *testing.T) {
 			t.Fatalf("expected %s, got %s", code, page)
 		}
 	}
-	checkRefusal(next, "continue_running")
-	unknown := proposeContinuation(t, opts.StateDir, "a", "", "run_01m7x1v080ec1r60r30c1g60r3")
-	checkRefusal(unknown, "continue_unknown")
+	checkRefusal(next, "continue_running") // the earlier run can still close: the request stays pending
+	if _, page := web.request(http.MethodGet, "/p/"+next.ID, nil, 200); !strings.Contains(page, "Review and approve") && !strings.Contains(page, "Resolve and review") {
+		t.Fatal("a continuation waiting for its earlier run lost its review control")
+	}
+	refusedAtIntake := func(checkout, prior, code string) {
+		t.Helper()
+		if wire := submitContinuation(t, opts.StateDir, checkout, "", prior); string(wire) != `{"error":"`+code+`"}` {
+			t.Fatalf("expected %s at intake, got %s", code, wire)
+		}
+	}
+	refusedAtIntake("a", "run_01m7x1v080ec1r60r30c1g60r3", "continue_unknown")
+	refusedAtIntake("b", first.Runner, "continue_other_target") // even while the earlier run is still running
 	finished.Store(true)
 	must(t, os.WriteFile(filepath.Join(a, "finish"), nil, 0o600))
 	web.waitFor(first.ID, "runner_closed")
-	other := proposeContinuation(t, opts.StateDir, "b", "", first.Runner)
-	checkRefusal(other, "continue_other_target")
+	refusedAtIntake("b", first.Runner, "continue_other_target")
 	stop()
 	for _, name := range []string{"finish", "invocation"} {
 		must(t, os.Remove(filepath.Join(a, name)))
@@ -999,16 +1022,17 @@ func TestServeAgentRunReviewsAndLaunchesLinkedWorktree(t *testing.T) {
 		t.Fatalf("unexpected worktree invocation: %+v", call)
 	}
 	alias := proposeRun(t, opts.StateDir, "alias", "same directory")
-	web.freezeRun(alias, "", 409)
+	if page := web.freezeRun(alias, "", 200); !strings.Contains(page, "Checkout in use by "+p.Runner) {
+		t.Fatalf("a checkout alias did not share the busy claim: %s", page)
+	}
 	main := proposeRun(t, opts.StateDir, "a", "primary directory")
 	web.freezeRun(main, "", 200) // same repository, different directory
 	must(t, os.WriteFile(filepath.Join(worktree, "finish"), nil, 0o600))
 	web.waitFor(p.ID, "runner_closed")
+	// Another checkout or worktree name, even an alias of the same directory, never matches: intake refuses it.
 	for _, checkout := range []string{"a", "alias"} {
-		wrong := proposeContinuation(t, opts.StateDir, checkout, "", p.Runner)
-		web.runCSRF(wrong)
-		if page := web.freezeRun(wrong, "", 409); !strings.Contains(page, "continue_other_target") {
-			t.Fatal("review allowed continuation from a different target or through a checkout alias")
+		if wire := submitContinuation(t, opts.StateDir, checkout, "", p.Runner); string(wire) != `{"error":"continue_other_target"}` {
+			t.Fatalf("intake allowed continuation from a different target or through a checkout alias: %s", wire)
 		}
 	}
 	next := proposeContinuation(t, opts.StateDir, "a", "feature", p.Runner)

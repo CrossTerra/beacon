@@ -14,7 +14,7 @@ import (
 )
 
 // commandView shows a held command broken into its parts, so the person reads options rather than a
-// shell string (DEC-111). Every value is proposer text: templates escape it and make invisible
+// shell string (DEC-112). Every value is proposer text: templates escape it and make invisible
 // formatting visible.
 type commandView struct {
 	Heading   string // program and subcommand
@@ -178,7 +178,7 @@ func (s *Site) removeCommandRule(w http.ResponseWriter, r *http.Request) {
 
 // permitClickWindow returns the open window a click may allow a permit under, or 0. The session must be
 // a passkey session whose latest assertion was made in this window, at or after it opened: the bar
-// Try again uses. A beacon open session never qualifies (DEC-111).
+// Try again uses. A beacon open session never qualifies (DEC-112).
 func (s *Site) permitClickWindow(sess session, at time.Time) int64 {
 	if s.actions.AllowPermit == nil || !s.canOpenWindow() || sess.Kind != viaPasskey || len(sess.Credential) == 0 {
 		return 0

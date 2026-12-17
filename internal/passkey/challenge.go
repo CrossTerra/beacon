@@ -20,7 +20,7 @@ func ApprovalChallenge(origin, instance string, nonce []byte, hashes []string) (
 	})
 }
 
-// PermitRuleChallenge binds one frozen command permit and the command rule saved with it (DEC-111), so the
+// PermitRuleChallenge binds one frozen command permit and the command rule saved with it (DEC-112), so the
 // rule the person reviewed is the rule saved.
 func PermitRuleChallenge(origin, instance string, nonce []byte, hash string, rule approval.Object) ([]byte, error) {
 	return hashChallenge(approval.Object{

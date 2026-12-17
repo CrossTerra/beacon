@@ -25,7 +25,7 @@ const (
 	mcpActMaxWait        = 40 // seconds; leave time for the socket exchange within mcpTimeout
 	mcpDefaultAgent      = "beacon-mcp"
 	mcpDelegation        = "To delegate code changes, use agent.run; a client's own subagent or task tool is not delegation."
-	mcpActionHelp        = "To act for the person, use Beacon's tools. Call beacon_act_types to see what this connection can propose, then beacon_act_propose with one draft. Eligible drafts can start under an open approve-all window; set approval_required: true for anything the person must name personally or that you judge needs individual review. No tool approves; only the person's passkey does, at review_url or by opening an approve-all window. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey, not from pending or the window alone. Never re-propose an uncertain submission or outcome. For github.pr.create, give a branch already pushed to GitHub and its full head_sha; report the pr_url or native PR ID from status. For agent.run, executed means launched, not finished. " + mcpDelegation
+	mcpActionHelp        = "To act for the person, use Beacon's tools. Call beacon_act_types to see what this connection can propose, then beacon_act_propose with one draft. Eligible drafts can start under an open approve-all window; set approval_required: true for anything the person must name personally or that you judge needs individual review. No tool approves; only the person's passkey does, at review_url or by opening an approve-all window. Follow the original ID with beacon_action_status. Say 'waiting on your passkey' and share review_url when status reports waiting_on: passkey, not from pending or the window alone. waiting_on: checkout means a run is queued to start when its checkout is free, if approval still permits it. Refused means approving cannot help, so do not re-propose it unchanged. Never re-propose an uncertain submission or outcome. For github.pr.create, give a branch already pushed to GitHub and its full head_sha; report the pr_url or native PR ID from status. For agent.run, executed means launched, not finished. " + mcpDelegation
 	mcpPRStatusHelp      = "Before a merge, call beacon_pr_status and compare head_sha to the exact commit you reviewed; require ready for an immediate merge. To approve now and merge later, propose github.merge with when_ready: true and the reviewed head. The status read never approves, schedules or merges."
 	mcpGmailHelp         = "For mail, use beacon_gmail_propose_send for a plain-text draft, or gmail.send with beacon_act_propose. Each send needs the person's own passkey approval; only executed confirms sending. Supervised runs cannot propose Gmail sends or rules changes."
 	mcpHubSpotHelp       = "Use hubspot.email.draft with beacon_act_propose if it appears in discovery. It requires individual passkey review and never sends. Report the draft_id and draft_url from status; partial means a draft exists but the edits were not confirmed. Supervised runs cannot propose HubSpot drafts."
@@ -127,7 +127,7 @@ func callMCPAction(ctx context.Context, state, name, agent string, args approval
 			return rulesToolError("invalid", "approval_required must be a boolean.")
 		}
 		if action == string(approval.CommandPermit) {
-			// Only the OpenCode gate proposes permits, for a command it is holding (DEC-111).
+			// Only the OpenCode gate proposes permits, for a command it is holding (DEC-112).
 			return rulesToolError("invalid", "command.permit is proposed only by the OpenCode gate.")
 		}
 		if action == string(approval.Rules) {
@@ -327,7 +327,8 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 	deferredStatus := whenReady && (status == "waiting" || status == "blocked" || status == "needs_reapproval")
 	retiredMerge := status == approval.MergeMergedOtherwise || status == approval.MergeClosed
 	hub := answer["type"] == string(approval.HubSpotDraft)
-	if answer["id"] != id || (mcpRulesStatusValue(status) == "" && !deferredStatus && !retiredMerge && !(hub && status == approval.HubSpotPartial)) || version < 1 {
+	refused := status == approval.RunRefused
+	if answer["id"] != id || (mcpRulesStatusValue(status) == "" && !deferredStatus && !retiredMerge && !refused && !(hub && status == approval.HubSpotPartial)) || version < 1 {
 		return mcpActionUnconfirmed(mcpActionStatus)
 	}
 	out := approval.Object{"proposal_id": id, "status": status, "version": version}
@@ -342,6 +343,17 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 				out["preflight_code"] = code
 			}
 		}
+	}
+	if answer["waiting_on"] == "checkout" && (status == "pending" || status == "approved") {
+		// Queued for a checkout another run holds: it starts when that checkout is free.
+		out["waiting_on"] = "checkout"
+		if holder, _ := answer["checkout_holder"].(string); approval.ValidID(holder, "run") {
+			out["checkout_holder"] = holder
+		}
+	}
+	if code, ok := answer["refusal"].(string); ok && refused && approval.IsFinalRunRefusal(code) {
+		out["refusal"] = code
+		out["message"] = "Beacon refused this run before approval because approving cannot help. Do not re-propose it unchanged."
 	}
 	if whenReady {
 		out["when_ready"], out["deadline"] = true, deadline
@@ -394,6 +406,10 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 	}
 	if runner, _ := answer["runner_id"].(string); approval.ValidID(runner, "run") {
 		out["runner_id"] = runner
+		if reason := answer["reason"]; status == "expired" && (reason == approval.StartWindowPassed || reason == "proposal_expired") {
+			out["reason"] = reason
+			out["message"] = "The queued approval expired before launch. Trying again requires a fresh proposal and approval."
+		}
 		if event := answer["runner_event"]; event == "app.runner.finished" || event == "app.runner.failed" {
 			out["runner_event"] = event
 		}
@@ -421,7 +437,7 @@ func projectMCPActionStatus(id string, answer approval.Object, origin approval.O
 		out["message"] = "Beacon has not confirmed the outcome. Check the original proposal; do not re-propose it."
 	}
 	if note, ok := answer["note"].(string); ok && status == "declined" && note != "" && utf8.RuneCountInString(note) <= 4000 {
-		out["note"] = note // a declined command permit's note, for the OpenCode gate (DEC-111)
+		out["note"] = note // a declined command permit's note, for the OpenCode gate (DEC-112)
 	}
 	return out
 }

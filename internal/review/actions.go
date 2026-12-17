@@ -14,6 +14,13 @@ import (
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
 
+// ApprovalPin carries the directory pin and queue notice from a server-held review.
+// QueueIfBusy is true only when the frozen card offered to queue the run.
+type ApprovalPin struct {
+	Pin         io.Closer
+	QueueIfBusy bool
+}
+
 // Actions are installed before serving. Without them the desk can show and decline proposals, not approve them.
 type Actions struct {
 	Supports func(approval.Action) bool
@@ -22,7 +29,7 @@ type Actions struct {
 	DispatcherBusy func() bool
 	// Approve is only called with the exact held snapshots and key from the verified assertion. The
 	// callback must not keep the vault key or attach it to work that outlives this request.
-	Approve                  func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pins []io.Closer) error
+	Approve                  func(items []approval.Frozen, credentialID, batchChallenge, key []byte, pins []ApprovalPin) error
 	BeforeUnseal             func(approval.Frozen) error // after verifying the assertion, before opening the write vault
 	ApproveWindow            func(items []approval.Frozen, credentialID, challenge, key []byte, pins []io.Closer, grant approval.WindowGrant) error
 	RetryWindow              func(string)
@@ -39,7 +46,7 @@ type Actions struct {
 	RunModels                []string
 	CanStopRun               func(string) bool
 	StopRun                  func(string) error
-	// Command rules for the OpenCode gate (DEC-111). SaveCommandRule is called only after a verified
+	// Command rules for the OpenCode gate (DEC-112). SaveCommandRule is called only after a verified
 	// assertion bound the rule's statement. Nil leaves the controls off.
 	// AllowPermit approves one frozen command permit by a click under the open window, with the session's
 	// passkey credential and the window's sequence as evidence.
@@ -106,6 +113,16 @@ func (s *Site) declinePendingVersion(id, note string, version int64) error {
 		s.dropHeld(id)
 		return nil
 	}
+	if v, _, err := s.journal.Get(id, s.now()); err == nil && v.CheckoutWait != nil && v.CheckoutWait.Approved {
+		// An approved run still queued for its checkout can be cancelled before it starts.
+		j, ok := s.journal.(interface {
+			CancelQueuedRun(string, int64, time.Time) error
+		})
+		if !ok {
+			return approval.ErrTransition
+		}
+		return j.CancelQueuedRun(id, version, s.now())
+	}
 	decline := s.journal.Decline
 	if version != 0 {
 		j, ok := s.journal.(interface {
@@ -121,6 +138,24 @@ func (s *Site) declinePendingVersion(id, note string, version int64) error {
 	}
 	s.dropHeld(id)
 	return nil
+}
+
+// refuseFinal closes a pending run whose review or approve-all preflight found a refusal that
+// approving cannot lift, and discards any frozen review that lists it.
+func (s *Site) refuseFinal(p approval.Proposal, code string) bool {
+	j, ok := s.journal.(interface {
+		Refuse(string, int64, string, time.Time) error
+	})
+	if !ok {
+		return false
+	}
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	if j.Refuse(p.ID, p.Version, code, s.now()) != nil {
+		return false
+	}
+	s.dropHeld(p.ID)
+	return true
 }
 
 // dropHeld discards every frozen review that lists id. Call with the sessions lock held.

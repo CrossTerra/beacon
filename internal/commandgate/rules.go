@@ -1,5 +1,5 @@
 // Package commandgate keeps the rules that let the OpenCode gate run a caught command without asking
-// (DEC-111). The gate plugin parses each shell command; Beacon matches the parsed command against the
+// (DEC-112). The gate plugin parses each shell command; Beacon matches the parsed command against the
 // person's rules. A rule only ever lets the plugin run a command in the person's own process: Beacon
 // performs nothing and releases no credential.
 package commandgate
