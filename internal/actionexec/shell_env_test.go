@@ -49,7 +49,9 @@ func TestLoginShellEnvIsTheProfilesEnvironment(t *testing.T) {
 echo "and on stderr" >&2
 [ "$PWD" = "$HOME" ] || exit 65
 export FROM_PROFILE='two words' PATH="/fixture/bin:$PATH" HOME=/elsewhere USER=other
-export OPENCODE_CONFIG=/evil OPENCODE_CONFIG_CONTENT='{}' BEACON_BIN=/evil DYLD_INSERT_LIBRARIES=/evil.dylib LD_PRELOAD=/evil.so`)
+export OPENCODE_CONFIG=/evil OPENCODE_CONFIG_CONTENT='{}' BEACON_BIN=/evil
+# Loader variables that are harmless when honoured: without SIP (as on CI runners) /bin/sh would honour an insert.
+export DYLD_FALLBACK_LIBRARY_PATH=/nowhere LD_LIBRARY_PATH=/nowhere`)
 	env, err := LoginShellEnv(context.Background(), shell, home, "fixture")
 	checkWorktreeFixture(t, err)
 	for name, want := range map[string]string{"FROM_PROFILE": "two words", "HOME": home, "USER": "fixture", "LOGNAME": "fixture",
@@ -61,7 +63,7 @@ export OPENCODE_CONFIG=/evil OPENCODE_CONFIG_CONTENT='{}' BEACON_BIN=/evil DYLD_
 	if path, _ := envValue(env, "PATH"); !strings.HasPrefix(path, "/fixture/bin:") {
 		t.Fatalf("PATH %q", path)
 	}
-	for _, name := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "BEACON_BIN", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "PWD", "SHLVL", "_"} {
+	for _, name := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "BEACON_BIN", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH", "PWD", "SHLVL", "_"} {
 		if _, ok := envValue(env, name); ok {
 			t.Fatalf("%s passed through: %v", name, env)
 		}
