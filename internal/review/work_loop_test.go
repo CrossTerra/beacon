@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,7 +24,7 @@ func TestWorkLoopPageStartAndStop(t *testing.T) {
 		return approval.Resolved{Binding: approval.Binding{Account: "darwin:user:fixture", Destination: approval.Object{"checkout_id": "vol:1/inode:2", "branch": "main"}},
 			DestinationLabel: "Work loop in playbook · main"}, nil
 	}
-	a.Approve = func(items []approval.Frozen, cred, batch, k []byte, _ []io.Closer) error {
+	a.Approve = func(items []approval.Frozen, cred, batch, k []byte, _ []ApprovalPin) error {
 		keys = append(keys, k)
 		return j.ApproveAll(items, cred, batch, start)
 	}

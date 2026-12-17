@@ -371,7 +371,7 @@ func actProposalEnded(entry approval.Object) bool {
 	}
 	switch entry["status"] {
 	// blocked is a stopped when-ready merge; needs_reapproval and outcome_unknown can still change.
-	case "declined", "withdrawn", "expired", "failed", "blocked", approval.MergeMergedOtherwise, approval.MergeClosed:
+	case "declined", "withdrawn", "expired", "failed", "blocked", approval.RunRefused, approval.MergeMergedOtherwise, approval.MergeClosed:
 		return true
 	case "executed", approval.HubSpotPartial:
 		_, run := entry["runner_id"] // an agent.run reports its runner ID; executed means launched

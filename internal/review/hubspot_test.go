@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"io"
 	"net/url"
 	"strings"
 	"testing"
@@ -29,7 +28,7 @@ func TestHubSpotReviewIsEscapedAndIndividual(t *testing.T) {
 				Replacements: d.Replacements, Leftover: []string{"[REWRITE <object>]"}}}, nil
 	}
 	s.actions.BeforeUnseal = func(f approval.Frozen) error { return j.ReserveHubSpotDraft(f, s.now(), 1) }
-	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, []io.Closer) error {
+	s.actions.Approve = func([]approval.Frozen, []byte, []byte, []byte, []ApprovalPin) error {
 		t.Fatal("over cap reached dispatch")
 		return nil
 	}

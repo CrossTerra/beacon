@@ -530,6 +530,8 @@ type Resolved struct {
 	HubSpotReview                  *HubSpotReview
 	MergeEvidence                  MergeEvidence
 	Pin                            io.Closer // live checkout capability, owned by the reviewer; never serialized
+	// Busy is set for a run whose checkout another run or loop holds. Approving it queues it.
+	Busy *CheckoutBusy
 	// A review loop's released limits texts and local directory identities, for FreezeLoop.
 	Limits      *ReviewLoopLimits
 	Directories *ReviewLoopDirectories

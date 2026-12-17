@@ -57,6 +57,12 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 			log(false)
 			return err
 		}
+		if code, final := approval.FinalRunRefusal(err); final && v.Type == approval.Run {
+			// Approving cannot lift this refusal: close the proposal instead of waiting on a passkey.
+			timing.Refused(code)
+			log(false)
+			return ignoreClosed(d.j.Refuse(id, v.Version, code, d.now()))
+		}
 		var refusal approval.Refusal
 		if errors.As(err, &refusal) && refusal.Code == approval.WindowStartLimit {
 			log(true)
@@ -85,12 +91,32 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 	}); ok {
 		resolve = standing.ResolveWindow
 	}
+	releases := func() uint64 { return 0 }
+	if runs, ok := h.(interface{ Releases() uint64 }); ok {
+		releases = runs.Releases
+	}
+	seen := releases()
+	// A covered run whose checkout is in use waits for it, outside the retry schedule.
+	queue := func(holder string) error {
+		timing.Refused(approval.WindowCheckoutBusy)
+		log(false)
+		if err := d.j.QueueWindowCheckout(id, status, holder, d.now()); err != nil {
+			return ignoreClosed(err)
+		}
+		if releases() != seen {
+			d.j.CheckoutReleased() // released while this check ran: check it again now
+		}
+		return nil
+	}
 	resolved, err := resolve(ctx, v.Proposal)
 	if resolved.Pin != nil {
 		defer resolved.Pin.Close()
 	}
 	if err != nil || ctx.Err() != nil {
 		return notReady(err)
+	}
+	if resolved.Busy != nil {
+		return queue(resolved.Busy.Holder)
 	}
 	f, err := resolved.Freeze(v.Proposal, "")
 	if err != nil {
@@ -105,6 +131,9 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 			return notReady(approval.ErrStale)
 		}
 		release, err := run.Reserve(&f, pin)
+		if approval.IsCheckoutBusy(err) {
+			return queue(approval.CheckoutHolderOf(err))
+		}
 		if err != nil {
 			return notReady(err)
 		}
@@ -152,6 +181,15 @@ func (d *dispatcher) dispatchCovered(id string, begin func(approval.Frozen, time
 		return nil
 	}
 	return d.runStarted(h, started, secret)
+}
+
+// ignoreClosed drops the errors of a proposal that changed or a journal that is stopping.
+func ignoreClosed(err error) error {
+	if errors.Is(err, approval.ErrTransition) || errors.Is(err, approval.ErrStale) || errors.Is(err, approval.ErrStopping) ||
+		errors.Is(err, approval.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (d *dispatcher) windowLoop(wake <-chan struct{}) error {

@@ -3,7 +3,6 @@ package review
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -40,7 +39,7 @@ func permitActions(s *Site, keys *[][]byte) {
 			return approval.Resolved{Binding: approval.Binding{Account: "darwin:user:fixture", Destination: approval.Object{"program": p.Params["program"]}},
 				AccountLabel: "fixture", DestinationLabel: "Runs gh in /work/repo"}, nil
 		},
-		Approve: func(items []approval.Frozen, credentialID, batch, key []byte, _ []io.Closer) error {
+		Approve: func(items []approval.Frozen, credentialID, batch, key []byte, _ []ApprovalPin) error {
 			*keys = append(*keys, key)
 			return s.journal.(*approval.Journal).ApproveAll(items, credentialID, batch, start)
 		},

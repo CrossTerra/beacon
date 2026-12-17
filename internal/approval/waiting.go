@@ -20,7 +20,7 @@ func (j *Journal) awaitingPasskey(s *proposalState, at, steady time.Time) bool {
 		return false // approve-all allows it shortly, with no click (DEC-124)
 	}
 	w := j.windowStatus(s, steady)
-	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit)
+	return s.IndividuallyApprovable() && (!w.Covered || w.RetryFor == 0 && w.NotReady != "" && w.NotReady != WindowStartLimit && w.NotReady != WindowCheckoutBusy)
 }
 
 // ActionStatus samples lifecycle and window state together. Window changes do not

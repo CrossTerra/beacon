@@ -565,7 +565,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpd.BaseContext = func(net.Listener) context.Context { return work }
 	var tasks sync.WaitGroup
 	// Each task can report an exit before we drain the channel at shutdown.
-	exits := make(chan error, len(listeners)+11)
+	exits := make(chan error, len(listeners)+12)
 	start := func(f func() error) {
 		tasks.Add(1)
 		go func() { defer tasks.Done(); exits <- f() }()
@@ -613,6 +613,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	if dispatch != nil {
 		start(dispatch.recover)
+		if runs != nil {
+			start(func() error { return dispatch.queueLoop(runs.Released(), wakeWindow) })
+		}
 		if socket.WindowsAvailable() {
 			start(func() error { return dispatch.windowLoop(windowWake) })
 		}
