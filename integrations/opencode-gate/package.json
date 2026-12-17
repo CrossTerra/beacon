@@ -1,0 +1,6 @@
+{
+  "name": "beacon-opencode-gate",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js"
+}

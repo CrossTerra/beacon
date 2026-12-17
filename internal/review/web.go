@@ -251,6 +251,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/settings/begin", "/settings/save":
 			s.changeCredentials(w, r)
 			return
+		case "/permit/allow":
+			s.allowPermitByClick(w, r, sess)
+			return
+		case "/settings/command-rules/remove":
+			s.removeCommandRule(w, r)
+			return
 		case "/settings/google/start", "/settings/google/verify", "/settings/google/save", "/settings/google/disconnect", "/settings/google/disconnect-confirm", "/settings/google/cancel":
 			s.googlePost(w, r, sess)
 			return

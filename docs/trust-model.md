@@ -40,7 +40,9 @@ covered by [approve-all](go-approvals.md#approval-windows). Outside approve-all,
 Slack posts can share one batch assertion. So can the runs Beacon itself proposes to
 [resume after a restart](go-approvals.md#resume-interrupted-runs), with each other only: one assertion approves
 exactly the listed, still-pending runs, each continuing its own earlier OpenCode session with a fixed prompt.
-Applying a rules proposal or confirming a playbook claim always needs its own assertion.
+Applying a rules proposal or confirming a playbook claim always needs its own assertion. A
+[command permit](opencode-gate.md#answering-a-permit) needs a presence assertion over its hash, alone or in a batch of
+permits only; it is never covered by approve-all.
 
 A restart stops every active run. On startup Beacon may propose to resume the runs its own graceful shutdown
 recorded as stopped while still running (never runs a crash left, and nothing a run can write counts as evidence),
@@ -140,6 +142,25 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   passkey session and a fresh, one-use assertion over the frozen claim, then record a local marker before sending.
   Neither the socket nor an approval window can confirm a claim. This controls what Beacon sends, not what Signal
   can record or claim on its own server.
+- **Command rules.** A [command rule](opencode-gate.md#command-rules) only answers the
+  [OpenCode gate's](opencode-gate.md) `command-check`: it lets the plugin run a command in the person's own
+  OpenCode process. Beacon performs nothing and releases no credential for it. Only the service writes
+  `command-rules.json`: once with read-only [seed rules](../internal/commandgate/rules.go), and after an approved
+  "Allow commands like this" whose assertion bound the rule. No socket operation, MCP tool or Signal reply adds or
+  changes a rule; a signed-in session can remove one. A file the service cannot read or parse never
+  matches ([`Store.Check`](../internal/commandgate/rules.go)).
+- **Command permits.** A [`command.permit`](opencode-gate.md#answering-a-permit) lets the gate run one held command.
+  Its [handler](../internal/actionexec/command_permit.go) writes nothing outside the journal and takes no key:
+  review asks for a presence assertion with user verification, without PRF, and the
+  [dispatcher](../internal/approvalserve/dispatch.go) accepts an approval without a vault key only when every item
+  is a permit, and refuses a permit with one. Permits batch only with each other, in review, the dispatcher and
+  the journal, including on replay. They are never window-eligible and never sent to Signal. While a window is
+  open, one permit can also be allowed by a click from a passkey session asserted in that window at or after it
+  opened ([`permitClickWindow`](../internal/review/command.go)); the journal checks the window again and records
+  it ([`ApprovePermitByClick`](../internal/approval/command_click.go)). A `beacon open` session, which any
+  same-user socket peer can mint, cannot click. A rule saved with "Allow commands like this" lasts beyond any
+  window, so it needs a passkey assertion that binds the rule's statement
+  ([`PermitRuleChallenge`](../internal/passkey/challenge.go)); the service saves only that rule.
 - **Collector content.** Signal does not choose what the local rules and projection allow. [`rules.Decide`](../internal/rules/rules.go)
   defaults to `never`; [`project.Project`](../internal/project/project.go) selects fields and builds the envelope.
   The [runner](../internal/runner/runner.go) stores the projected bytes before sending and retries those bytes,
@@ -775,7 +796,9 @@ ordinary Signal forwarding.
    supervised collector writes pass summaries to `collector.log` in the service state directory (`~/Library/Application Support/beacon/collector.log` on macOS), rotated by size with
    one previous file kept. The retired LaunchAgent's logs are readable for migration. Logs never contain item
    content, rule matches (including matches on content), keys, tokens, bodies (including request bodies),
-   or error text. `beacon run` prints a fixed message for each reason. Passkey registration
+   or error text. `beacon run` prints a fixed message for each reason. The gate's `command-matches.jsonl` is not a
+   log: like the journal, it is a private (`0600`) local record of what ran, holding each parsed command a rule
+   allowed, and it is never sent. Passkey registration
    diagnostics log only allow-listed reason codes, with a rate limit; browser error text, PRF values, and user
    agent strings never enter the log. The browser's detailed diagnostics are shown locally, not sent to Signal.
    `review_preflight` is local service stderr only. A caller must pass peer, Host, login, form token, session,
@@ -1113,6 +1136,13 @@ ordinary Signal forwarding.
   `approval_required`. The window is not protection from service-state tampering (including `window-coalitions.json`), replacing the executable, reading
   memory, or using the person's own credentials on disk. A second Beacon using another `--state-dir` is not
   recorded in this instance's history; its runs may be covered.
+- **The OpenCode gate is a guard, not a boundary.** It holds an agent's own tool calls. It does not see what a
+  program does once it runs (a test script that sends an email, a Git alias that runs a shell command, a script
+  file run by an interpreter), and code running as the same user can talk to a provider directly or edit
+  OpenCode's configuration outside a gated session. Its parser decides which program a command runs; a shell
+  construct it reads differently from the shell can let a command through. The plugin refuses tool calls that name
+  its files or Beacon's state, but a command can reach them without naming them. The corpus in
+  [`test/corpus.json`](../integrations/opencode-gate/test/corpus.json) measures what it catches.
 - **A classic GitHub write token reaches the whole account.** To read Bugbot's check runs on private
   repositories the `github-write` slot can hold a classic token with `repo`, which Beacon requires on save. GitHub
   does not narrow that token to the repositories Beacon merges: every write that unseals the slot, including

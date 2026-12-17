@@ -107,16 +107,22 @@ func appearancePages() []appearancePage {
 		{"sent", "sent", sentPage{Rows: []sentRow{sent}, Before: 1, End: 25}},
 		{"sent-detail", "sent", sentPage{Item: &sent, Request: `{"title":"Updated a pull request"}`}},
 		{"settings", "settings", struct {
-			Targets        []CredentialTarget
-			Checkouts      []Checkout
-			Browsers       []signedInBrowser
-			Saved, Google  bool
-			CSRF           string
-			ProviderStatus string
+			Targets                         []CredentialTarget
+			Checkouts                       []Checkout
+			Browsers                        []signedInBrowser
+			Saved, Google                   bool
+			CSRF                            string
+			ProviderStatus                  string
+			CommandRules                    []commandRuleRow
+			CommandRulesOn, CommandRulesErr bool
 		}{Targets: []CredentialTarget{{Service: "github", Origin: "https://api.github.com", Account: "maintainer"}},
 			Checkouts: []Checkout{{Name: "website", Path: "/example/website"}}, Google: true,
 			Browsers: []signedInBrowser{{Browser: "Chrome on Mac", Method: "Passkey", Current: true, Created: start, Used: start},
-				{Browser: "Safari on iPhone", Method: "Passkey", Created: start, Used: start}}}},
+				{Browser: "Safari on iPhone", Method: "Passkey", Created: start, Used: start}},
+			CommandRulesOn: true, CommandRules: []commandRuleRow{
+				{ID: "seed-gh-pr-view", Summary: "gh pr view · any options and arguments", Seed: true, From: "seed", Added: "2026-12-15 12:00 UTC", Uses: 42},
+				{ID: "permit-01m9yh2qxqe5pb9epvxd6jqerv", Summary: "gh pr merge · --repo = acme/website · --squash any value · options in any order, any arguments",
+					From: "apr_01m9yh2qxqe5pb9epvxd6jqerv", Added: "2026-12-15 12:05 UTC", Uses: 3}}}},
 		{"sign-in", "sign-in", signInPage{ContinuePath: "/sign-in"}},
 		{"window", "approve-all", window},
 		{"review-loop", "ceremony", loopReview},

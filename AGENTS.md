@@ -24,6 +24,7 @@ Read this file first. Before writing code, read [`plans/README.md`](plans/README
 | Change approvals, passkeys, or approve-all | [Approvals](docs/approvals.md), [passkeys](docs/go-approvals.md#passkey-setup), [approval windows](docs/go-approvals.md#approval-windows) |
 | Change review pages or browser sessions | [Browser review](docs/go-approvals.md#browser-review) |
 | Change actions or runners | [Go approval service](docs/go-approvals.md), [supervision](docs/supervision.md) |
+| Change the OpenCode gate or command rules | [OpenCode gate](docs/opencode-gate.md), [phase 18](plans/phase-18.md) |
 | Change MCP tools or `start_session` | [MCP command and tools](docs/commands.md#beacon-mcp), [session playbook](docs/go-approvals.md#session-playbook) |
 | Change pairing | [Offline Signal pairing](docs/install.md#connect-signal-offline-on-a-new-installation) |
 | Change installation or the service | [Install and service controls](docs/install.md), [supervision](docs/supervision.md) |

@@ -111,7 +111,7 @@ func noticeText(pending []approval.PendingReview) string {
 		}
 	}
 	var words []string
-	for _, kind := range []approval.Action{approval.Merge, approval.PRCreate, approval.Post, approval.Run, approval.GmailSend, approval.Rules} {
+	for _, kind := range []approval.Action{approval.Merge, approval.PRCreate, approval.Post, approval.Run, approval.GmailSend, approval.Rules, approval.CommandPermit} {
 		if n := counts[kind]; n != 0 {
 			words = append(words, fmt.Sprintf("%d %s", n, kind))
 		}

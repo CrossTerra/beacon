@@ -12,7 +12,8 @@ Docs describe the code as it is. When behaviour changes, change the doc in the s
 Use Go **1.24.3** from [go.dev/dl](https://go.dev/dl/). There is no Xcode project, signing identity or cgo
 requirement. CI runs [`scripts/gates.sh`](../scripts/gates.sh) on macOS and Linux. All gates must pass in CI,
 including the full race-enabled test suite and the reproducible build check. The script also runs formatting,
-vet, staticcheck, installer fixtures and ShellCheck when available. CI builds the actual install artifact in a
+vet, staticcheck, installer fixtures, the [OpenCode gate's](opencode-gate.md#tests) Node.js tests and ShellCheck
+when available. CI builds the actual install artifact in a
 temporary prefix without starting a user service. Linux CI exercises the review pages with headless Chrome and
 a virtual authenticator. `scripts/repro.sh REF` builds the given Git commit twice from archives.
 

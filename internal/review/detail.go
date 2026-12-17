@@ -35,6 +35,8 @@ type detail struct {
 	FromList                     bool
 	Loop                         *loopStatement
 	LoopModels                   []loopModelChoice
+	Command                      *commandView
+	ClickAllow                   bool   // approve-all is open and this passkey session may allow the permit once
 	FinalRefusal                 string // why approving cannot help: the explanation of a final refusal
 }
 
@@ -141,6 +143,10 @@ func (s *Site) proposalDetail(v approval.View, sess session, at time.Time, more 
 	}
 	model.Exact, model.Fields = string(b), fields(params)
 	model.SlackPreview = slackDraft(v.Type, params)
+	if v.Type == approval.CommandPermit {
+		model.Command = commandDisplay(params)
+		model.ClickAllow = v.Status == "pending" && s.permitClickWindow(sess, at) > 0
+	}
 	return model, nil
 }
 
@@ -175,6 +181,8 @@ func actionName(a approval.Action) string {
 		return "Run a review loop"
 	case approval.Rules:
 		return "Change what Beacon sends"
+	case approval.CommandPermit:
+		return "Allow a command"
 	default:
 		return "Proposal"
 	}

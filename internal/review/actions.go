@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/passkey"
 )
@@ -45,6 +46,14 @@ type Actions struct {
 	RunModels                []string
 	CanStopRun               func(string) bool
 	StopRun                  func(string) error
+	// Command rules for the OpenCode gate (DEC-112). SaveCommandRule is called only after a verified
+	// assertion bound the rule's statement. Nil leaves the controls off.
+	// AllowPermit approves one frozen command permit by a click under the open window, with the session's
+	// passkey credential and the window's sequence as evidence.
+	AllowPermit       func(f approval.Frozen, credentialID []byte, window int64) error
+	SaveCommandRule   func(commandgate.Rule) error
+	CommandRules      func() ([]commandgate.Rule, map[string]int, error)
+	RemoveCommandRule func(string) error
 	// CancelLoop is Cancel loop for a running loop or one that needs reapproval.
 	CancelLoop func(string) error
 }
@@ -259,15 +268,29 @@ func (s *Site) settingsPage(w http.ResponseWriter, sess session, targets []Crede
 	if s.actions.ProviderStatus != nil {
 		providerStatus = s.actions.ProviderStatus()
 	}
+	var rules []commandRuleRow
+	var rulesErr bool
+	if s.actions.CommandRules != nil {
+		saved, uses, err := s.actions.CommandRules()
+		rulesErr = err != nil
+		for _, r := range saved {
+			rules = append(rules, commandRuleRow{ID: r.ID, Summary: ruleSummary(r), Seed: r.From == "seed", From: r.From,
+				Added: r.AddedAt.UTC().Format("2006-01-02 15:04 UTC"), Uses: uses[r.ID]})
+		}
+	}
 	render(w, "settings", http.StatusOK, struct {
-		Targets        []CredentialTarget
-		Checkouts      []Checkout
-		CSRF           string
-		Saved          bool
-		Browsers       []signedInBrowser
-		Google         bool
-		ProviderStatus string
-	}{targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil, providerStatus})
+		Targets         []CredentialTarget
+		Checkouts       []Checkout
+		CSRF            string
+		Saved           bool
+		Browsers        []signedInBrowser
+		Google          bool
+		ProviderStatus  string
+		CommandRules    []commandRuleRow
+		CommandRulesOn  bool
+		CommandRulesErr bool
+	}{targets, s.actions.Checkouts, sess.csrf, saved, entries, s.google != nil, providerStatus,
+		rules, s.actions.CommandRules != nil, rulesErr})
 }
 
 func stoppableRun(v approval.View) bool {
@@ -328,8 +351,8 @@ func (s *Site) changeCredentials(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	item, key := s.openAssertion(w, r, saveSettings)
-	if key == nil {
+	item, key, ok := s.openAssertion(w, r, saveSettings)
+	if !ok {
 		return
 	}
 	defer item.close()

@@ -134,6 +134,7 @@ func (d *dispatcher) controls(p *actionexec.Providers) review.Actions {
 		return convert(p.CredentialTargets())
 	})
 	return review.Actions{
+		AllowPermit:    d.allowByClick,
 		DispatcherBusy: d.inFlight.Held,
 		Supports:       func(a approval.Action) bool { return d.handlers[a] != nil },
 		Resolve: func(ctx context.Context, p approval.Proposal) (approval.Resolved, error) {
@@ -209,7 +210,8 @@ func (d *dispatcher) saveTokens(save func() error) error {
 // submit commits one passkey approval. pins holds the review's checkout pins in item order;
 // a batch of Beacon's resume runs has one per run (DEC-89).
 func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, key []byte, pins []review.ApprovalPin) error {
-	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 || len(items) == 0 || len(items) > 10 {
+	// Command permits, alone or in a batch of permits, are approved without the write vault (DEC-112).
+	if d.ctx.Err() != nil || len(credentialID) == 0 || len(key) != 32 && len(key) != 0 || len(items) == 0 || len(items) > 10 {
 		return approval.ErrTransition
 	}
 	if !d.inFlight.TryLock() {
@@ -251,7 +253,8 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 		if err != nil {
 			return err
 		}
-		if !v.Approvable() || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() {
+		if !v.Approvable() || v.Version != f.Version || len(items) > 1 && !v.BatchEligible() ||
+			(len(key) == 0) != (v.Type == approval.CommandPermit) {
 			return approval.ErrTransition
 		}
 		h := d.handlers[v.Type]
@@ -357,6 +360,32 @@ func (d *dispatcher) submit(items []approval.Frozen, credentialID, challenge, ke
 			d.wakeQueue() // the checkout may have been released while this review held the dispatcher
 		}
 	})
+	return nil
+}
+
+// allowByClick approves one command permit by the person's click under the open approve-all window and
+// runs it (DEC-112). The review checked the session; the journal checks the window again.
+func (d *dispatcher) allowByClick(f approval.Frozen, credentialID []byte, window int64) error {
+	if d.ctx.Err() != nil {
+		return approval.ErrTransition
+	}
+	if !d.inFlight.TryLock() {
+		return approval.Refusal{Code: "busy"}
+	}
+	h := d.handlers[approval.CommandPermit]
+	if h == nil {
+		d.inFlight.Unlock()
+		return approval.Refusal{Code: "not_configured"}
+	}
+	token, err := h.Unlock(&f, nil)
+	if err == nil {
+		err = d.j.ApprovePermitByClick(f, credentialID, window, d.now())
+	}
+	if err != nil {
+		d.inFlight.Unlock()
+		return err
+	}
+	d.startWork([]readyAction{{f.ID, h, token}}, d.inFlight.Unlock)
 	return nil
 }
 

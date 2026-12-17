@@ -26,6 +26,7 @@ const actUsage = `usage: beacon act [--state-dir DIR] types
        beacon act [--state-dir DIR] withdraw ID
        beacon act [--state-dir DIR] resume-delivery
        beacon act [--state-dir DIR] window-peer
+       beacon act [--state-dir DIR] command-check < COMMAND.json
 `
 
 const (
@@ -85,6 +86,22 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 		for k, v := range fields {
 			request[k] = v
 		}
+	case "command-check":
+		if len(args) != 1 {
+			return usage()
+		}
+		body, err := io.ReadAll(io.LimitReader(a.stdin, actsocket.FrameMax))
+		if err != nil {
+			return err
+		}
+		if len(body) >= actsocket.FrameMax-len(`{"op":"command-check","command":}`)-1 {
+			return errors.New("the command is larger than one 256 KiB frame")
+		}
+		command, err := approval.ParseObject(body)
+		if err != nil {
+			return errors.New("the command on standard input must be one JSON object")
+		}
+		request["command"] = command
 	case "get":
 		if len(args) != 2 {
 			return usage()

@@ -1702,7 +1702,8 @@ The Go supervisor can attribute a connection to a live run using the kernel PID,
 or context. Attribution is pinned
 at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped to the same run, or to the
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
-the configured origin) and `open` (issues a browser sign-in code, not authority to approve). `rules-show`,
+the configured origin), `open` (issues a browser sign-in code, not authority to approve) and `command-check`
+(matches a parsed command against the [command rules](opencode-gate.md#command-rules), for any admitted peer). `rules-show`,
 `rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
@@ -1739,7 +1740,8 @@ There is no socket list of proposal history, but `approval-attention` lists all 
 those from supervised runs, to any admitted same-user peer not attributed to a run. Proposal IDs have 74
 random bits, but that does not hide IDs in this list. Any such peer can use a listed ID to withdraw a pending
 proposal in the shared unattributed scope; it cannot withdraw a proposal owned by a supervised run or approve
-any proposal. Status contains no draft, report, path or OpenCode session ID. A runner ID can reference a
+any proposal. Status contains no draft, report, path or OpenCode session ID, except the person's note on a declined
+[command permit](opencode-gate.md#answering-a-permit), which the gate passes to the agent. A runner ID can reference a
 continuation, but it grants no authority: the new proposal still needs approval and the handler rechecks its
 pinned checkout and run state.
 

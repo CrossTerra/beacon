@@ -14,6 +14,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/commandgate"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
@@ -320,6 +321,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	var runModels []string
 	var runContinue bool
 	var runWorktreeAllowed func(approval.Object) bool
+	// Approve-all is offered only when a provider action or run could use it; permits never do.
+	windowHandlers := len(handlers) != 0 || runs != nil
+	if permits, err := actionexec.NewCommandPermitHandler(opts.Now); err == nil {
+		handlers[approval.CommandPermit] = permits
+	}
 	if runs != nil {
 		handlers[approval.Run] = runs
 		runModels = runSettings.Models
@@ -397,6 +403,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if loops != nil {
 		enabled = append(enabled, approval.ReviewLoop)
 	}
+	if handlers[approval.CommandPermit] != nil {
+		enabled = append(enabled, approval.CommandPermit)
+	}
 	if opts.RequireHandlers {
 		types := enabled[:0]
 		if opts.ArchiveSignal == nil || configured.Signal != nil {
@@ -408,6 +417,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		}
 		enabled = types
 	}
+	commands := commandgate.NewStore(opts.StateDir, opts.Now)
 	proposed := func(kind approval.Action) {
 		if kind == approval.Merge && labeler != nil {
 			labeler.Wake()
@@ -418,7 +428,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		RunContinue: runContinue, RunWorktreeAllowed: runWorktreeAllowed,
 		Attribute: attribute, IssueOpen: desk.IssueOpen, SignOutAll: desk.SignOutAll,
 		PlaceSlack: providers.SlackIntake(), PlaceGmail: providers.GmailIntake(), PlaceHubSpot: providers.HubSpotIntake(), CheckPRCreate: providers.PRCreateIntake(),
-		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake}
+		PRStatus: providers.PRStatus(), LogPreflight: desk.LogIntake,
+		CheckCommand: commands.Check}
 	if loops != nil {
 		socketOpts.CheckReviewLoop = loops.CheckIntake
 	}
@@ -460,7 +471,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return err
 	}
 	defer socket.Close()
-	if len(handlers) == 0 {
+	if !windowHandlers && loops == nil {
 		controls.ApproveWindow = nil
 	} else if !socket.WindowsAvailable() {
 		controls.ApproveWindow = nil
@@ -476,6 +487,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return providerConfig.Status + " at startup; changed since the service started"
 		}
 		return providerConfig.Status
+	}
+	controls.SaveCommandRule, controls.RemoveCommandRule = commands.Add, commands.Remove
+	controls.CommandRules = func() ([]commandgate.Rule, map[string]int, error) {
+		rules, err := commands.Rules()
+		return rules, commands.Uses(), err
 	}
 	desk.SetActions(controls)
 	if providerConfig.MarkLoaded(opts.StateDir) == nil {

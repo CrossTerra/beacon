@@ -20,6 +20,15 @@ func ApprovalChallenge(origin, instance string, nonce []byte, hashes []string) (
 	})
 }
 
+// PermitRuleChallenge binds one frozen command permit and the command rule saved with it (DEC-112), so the
+// rule the person reviewed is the rule saved.
+func PermitRuleChallenge(origin, instance string, nonce []byte, hash string, rule approval.Object) ([]byte, error) {
+	return hashChallenge(approval.Object{
+		"v": int64(1), "kind": "approve_permit_rule", "origin": origin, "instance": instance,
+		"nonce": base64.RawURLEncoding.EncodeToString(nonce), "approved": []any{hash}, "rule": rule,
+	})
+}
+
 // ApproveAllChallenge binds the ordered frozen requests (possibly none) and one window grant.
 func ApproveAllChallenge(origin, instance string, nonce []byte, hashes []string, window approval.WindowGrant) ([]byte, error) {
 	approved := make([]any, len(hashes))
