@@ -494,6 +494,9 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 		return err
 	}
 	cmd, err := h.prepare(v.RunnerID, str(f.Params, "prompt"), model, branch, session, c.pin)
+	if errors.Is(err, ErrLoginShell) {
+		return fail(ErrLoginShell.Code)
+	}
 	if err != nil {
 		return fail("launch_failed")
 	}
@@ -565,18 +568,38 @@ func (h *RunHandler) Run(ctx context.Context, j *approval.Journal, v approval.Vi
 // calling this Beacon executable (DEC-112). Call before serving.
 func (h *RunHandler) UseBeaconConfig(state, beacon string) { h.state, h.beacon = state, beacon }
 
+// environment is what a launched agent starts with: the fixed run environment or, with login_shell set, the
+// person's login shell environment with the configured path entries and OpenCode's directory added (DEC-124).
+func (h *RunHandler) environment(ctx context.Context) ([]string, error) {
+	if h.settings.LoginShell == "" {
+		return slices.Clone(h.env), nil
+	}
+	env, err := LoginShellEnv(ctx, h.settings.LoginShell, h.home(), h.name)
+	if err != nil {
+		return nil, ErrLoginShell
+	}
+	extra := append(slices.Clone(h.settings.Path), filepath.Dir(h.settings.Opencode))
+	if h.localBin != "" {
+		extra = append(extra, h.localBin)
+	}
+	return withPath(env, extra...), nil
+}
+
 func (h *RunHandler) prepare(id, prompt, model, branch, session string, pin *supervisor.Directory) (supervisor.Command, error) {
 	if err := approval.PrivateDir(h.dir); err != nil {
 		return supervisor.Command{}, err
 	}
-	env := h.env
+	env, err := h.environment(h.parent)
+	if err != nil {
+		return supervisor.Command{}, err
+	}
 	if h.beacon != "" {
 		// A run whose gate cannot be written does not start: the gate fails closed (DEC-111).
 		extra, err := WriteOpenCodeConfig(h.state, h.beacon)
 		if err != nil {
 			return supervisor.Command{}, err
 		}
-		env = append(slices.Clone(h.env), extra...)
+		env = append(env, extra...)
 	}
 	dir := filepath.Join(h.dir, id)
 	if err := os.Mkdir(dir, 0o700); err != nil {

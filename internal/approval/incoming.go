@@ -98,7 +98,7 @@ func incomingFailureCode(code string, runner bool) string {
 	case "account_mismatch", "already_merged", "base_changed", "busy", "changes_requested", "channel_archived", "channel_not_found",
 		"check_evidence_weaker", "checkout_busy", "checkout_changed", "checkout_missing", "checks_not_green", "credential_unavailable",
 		"continue_unknown", "continue_running", "continue_other_target", "continue_no_session",
-		"destination_changed", "forbidden", "head_moved", "interrupted", "launch_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
+		"destination_changed", "forbidden", "head_moved", "interrupted", "launch_failed", "login_shell_failed", "mergeability_unknown", "merged_otherwise", "message_too_long",
 		"metadata_refused", "missing_scope", "model_unavailable", "not_a_user", "not_configured", "not_found", "not_in_channel", "not_launched",
 		"not_mergeable", "not_merged", "not_open", "opencode_missing", "opencode_unsafe", "output_changed", "output_too_large", "output_unavailable",
 		"rate_limited", "read_scope_not_allowed", "rejected", "repository_changed", "same_credential", "slack_refused", "slack_unavailable", "stopped",

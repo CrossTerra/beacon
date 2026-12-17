@@ -1186,7 +1186,8 @@ ordinary Signal forwarding.
   or that the remote server implements a known tool honestly.
 
 - **An agent run is not a sandbox (13.00-D12, D22).** It runs as the person, with `--auto` and their files, and can
-  do anything they can. Beacon supplies a fixed environment, not their login environment.
+  do anything they can. Beacon supplies a fixed environment, or with `login_shell` set their login shell's
+  environment, including every secret their profile exports (DEC-124), less OpenCode, Beacon and loader variables.
   Approving it approves a launch in one checkout, not what the agent
   then does; a checkout's own `bin/run` guardrails are not applied. A descendant that leaves its process group in the
   ways [supervision](supervision.md) describes can outlive Stop on macOS. The run's output and error files stay

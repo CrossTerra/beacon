@@ -27,8 +27,9 @@ Tools the loop and its runs use, such as `gh`, must be on the run `PATH`: add th
 `/opt/homebrew/bin`) to the `path` list in `agent-runs.json` ([agent runs](go-approvals.md#agent-runs-and-checkouts)).
 
 The loop runs as you, with OpenCode's own configuration and sign-in under your home directory, like an approved
-run. Beacon passes no service environment variables, so model credentials must be in OpenCode's own sign-in, not
-only in a shell variable such as `ANTHROPIC_API_KEY`. Restart the service after editing the file.
+run. Beacon passes no service environment variables. Model credentials must be in OpenCode's own sign-in, or, with
+`login_shell` set, may come from your profile ([your terminal's environment](go-approvals.md#agent-runs-and-checkouts)).
+Restart the service after editing the file.
 
 ## Start, watch, stop
 
@@ -70,8 +71,8 @@ Before every launch, of the work loop and of every `agent.run`, Beacon writes, u
 The process gets `OPENCODE_CONFIG` naming that file, which OpenCode merges over your own configuration, and
 `BEACON_BIN` and `BEACON_STATE_DIR`, so the gate calls this Beacon and this state directory. The loop also gets
 `OPENCODE_SERVER_PASSWORD`, 32 random bytes generated for each start and held only in memory; the server
-refuses requests without it. Otherwise the environment is the fixed run environment
-([agent runs](go-approvals.md#agent-runs-and-checkouts)).
+refuses requests without it. Otherwise the environment is the fixed run environment or, with `login_shell` set,
+your login shell's ([agent runs](go-approvals.md#agent-runs-and-checkouts), DEC-124).
 
 Processes the loop starts, including the gate's `beacon act` calls and `beacon mcp`, are attributed to the loop's
 job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, never join

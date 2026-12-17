@@ -236,6 +236,7 @@ var preflightExplanations = map[string]string{
 	"not_in_channel":             "the Slack account is not in the channel.",
 	"not_mergeable":              "GitHub does not report a mergeable state.",
 	"not_open":                   "the pull request is closed.",
+	"login_shell_failed":         "your login shell did not give Beacon an environment within 20 seconds.",
 	"opencode_missing":           "Beacon could not find OpenCode.",
 	"opencode_unsafe":            "Beacon could not verify the configured OpenCode executable.",
 	"pr_exists":                  "a pull request already exists for this head branch.",

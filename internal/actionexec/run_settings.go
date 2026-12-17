@@ -42,6 +42,10 @@ type RunSettings struct {
 	ActiveLoops int `json:"active_loops,omitempty"`
 	// WorkLoop configures the person's work loop (DEC-112). Without it the loop cannot start.
 	WorkLoop *WorkLoopSettings `json:"work_loop,omitempty"`
+	// LoginShell, when set, gives every agent the environment this shell ends with as an interactive login
+	// shell, as if the person started the agent from a terminal (DEC-124). Without it agents get the fixed
+	// run environment.
+	LoginShell string `json:"login_shell,omitempty"`
 }
 
 // WorkLoopSettings name the checkout the work loop runs in, its model and, optionally, the OpenCode
@@ -233,6 +237,9 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 		case w.WakeMinutes != nil && (*w.WakeMinutes < 0 || *w.WakeMinutes > 1440):
 			return nil, runSettingsError("work_loop.wake_minutes", "use an integer from 0 (off) to 1440")
 		}
+	}
+	if s.LoginShell != "" && (!ValidOpenCodePath(s.LoginShell) || supervisor.CheckTrustedExecutable(s.LoginShell) != nil) {
+		return nil, runSettingsError("login_shell", "use the absolute path of a trusted shell executable, such as /bin/bash")
 	}
 	for i, dir := range s.Path {
 		if !absolutePath(dir) || strings.ContainsRune(dir, ':') {

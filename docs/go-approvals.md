@@ -681,6 +681,27 @@ Beacon refuses a symlink at the listed entry and rechecks these directories imme
 before exec. If a check fails then, the run fails to launch. List only directories whose tools you trust.
 **Settings** shows the configured checkouts; change the file with the service stopped.
 
+**Your terminal's environment** (DEC-124). Set `login_shell` to the absolute path of your shell, such as
+`"/bin/bash"`, to give every agent (runs, review loop rounds and the [work loop](work-loop.md)) the environment it
+would have if you started it from a terminal. Before each launch Beacon runs that shell as an interactive login
+shell (`-i -l -c`) in your home directory, starting from only your identity, a system `PATH` and
+`TERM=xterm-256color`. The shell reads your profile (for bash, `/etc/profile`, `~/.bash_profile` and whatever it
+sources, such as `~/.bashrc`), then prints its environment after a random marker, so anything the profile prints is
+ignored. The agent starts with that environment: your `PATH`, version managers such as nvm and pyenv, and every
+variable you export. Beacon then:
+
+- sets `HOME`, `USER` and `LOGNAME` to your account;
+- appends the `path` entries, OpenCode's directory and `~/.local/bin` where your `PATH` lacks them;
+- drops `PWD`, `OLDPWD`, `SHLVL` and `_`, every `OPENCODE_*` and `BEACON_*` variable, so a profile cannot change
+  the gate's configuration, and `DYLD_*` and `LD_*` loader variables;
+- adds its own OpenCode configuration, as for any run.
+
+The shell must be a trusted executable (owned by you or root, not writable by others). A profile that fails,
+prints more than 1 MiB or takes more than 20 seconds refuses the launch with `login_shell_failed`; Beacon never
+falls back to the fixed environment. Agents then hold every secret your profile exports. The
+[gate](opencode-gate.md) holds only the commands on its catch list, so a token in the environment can be used by
+any other program, such as `curl`. Without `login_shell`, runs get the fixed environment above.
+
 Two fields matter only to [review loops](#review-loops). `git` is the absolute path of the Git executable you trust;
 without it Beacon looks for `git` on the service's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin` and
 `/usr/bin`, with the same ownership and write checks as OpenCode at settings load and before each use. Missing or

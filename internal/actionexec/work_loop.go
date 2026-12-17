@@ -217,6 +217,9 @@ func (h *WorkLoopHandler) Run(ctx context.Context, j *approval.Journal, v approv
 		return j.SetResult(v.ID, approval.Result{ConfirmedBy: "reply", Error: code}, h.now())
 	}
 	loop, cmd, err := h.prepare(v, pin, branch)
+	if errors.Is(err, ErrLoginShell) {
+		return result(ErrLoginShell.Code)
+	}
 	if err != nil {
 		return result("launch_failed")
 	}
@@ -264,6 +267,10 @@ func (h *WorkLoopHandler) prepare(v approval.View, pin *supervisor.Directory, br
 	if err != nil {
 		return nil, supervisor.Command{}, err
 	}
+	runEnv, err := h.runs.environment(h.runs.parent)
+	if err != nil {
+		return nil, supervisor.Command{}, err
+	}
 	port, err := freeLoopbackPort()
 	if err != nil {
 		return nil, supervisor.Command{}, err
@@ -298,7 +305,7 @@ func (h *WorkLoopHandler) prepare(v approval.View, pin *supervisor.Directory, br
 	}
 	loop.output = &supervisor.OutputFiles{Stdout: files[0], Stderr: files[1]}
 	loop.transcript = files[2]
-	env := append(append(append([]string{}, h.runs.env...), extra...), "OPENCODE_SERVER_PASSWORD="+password)
+	env := append(append(runEnv, extra...), "OPENCODE_SERVER_PASSWORD="+password)
 	return loop, supervisor.Command{Path: h.runs.settings.Opencode, Args: []string{"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)},
 		CheckExecutable: true, TrustedPath: h.runs.localBin, ExtraPath: h.runs.settings.Path, Env: env, Dir: pin, Branch: branch,
 		Output: loop.output}, nil
