@@ -406,3 +406,18 @@ func TestRunsGetBeaconsOpenCodeConfig(t *testing.T) {
 		t.Fatal("prepare changed the handler's base environment")
 	}
 }
+
+// Beacon's instruction entry names the configured checkouts, their worktree roots and the models (DEC-126).
+func TestWorkLoopInstructionsNameCheckoutsAndModels(t *testing.T) {
+	text := workLoopInstructions(RunSettings{Models: []string{"a/b", "c/d#high"}, Checkouts: []Checkout{
+		{Name: "monorepo", Path: "/Users/me/Repos/monorepo", Worktrees: "/Users/me/Repos/.worktrees/monorepo"},
+		{Name: "playbook", Path: "/Users/me/Repos/playbook"},
+	}})
+	for _, want := range []string{WorkLoopInstructions,
+		"- monorepo: /Users/me/Repos/monorepo (worktree root /Users/me/Repos/.worktrees/monorepo)",
+		"- playbook: /Users/me/Repos/playbook (no worktrees)", "Configured models: a/b, c/d#high."} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("instructions lack %q:\n%s", want, text)
+		}
+	}
+}

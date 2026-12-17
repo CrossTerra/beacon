@@ -107,7 +107,7 @@ The loop's instructions come in layers:
 
 | Layer | Source |
 | --- | --- |
-| What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated | The fixed `beacon` instruction entry Beacon writes into the session |
+| What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated; then the configured checkouts with their paths and worktree roots, and the configured models, from `agent-runs.json` (DEC-126) | The `beacon` instruction entry Beacon writes into the session |
 | How to do the work | The checkout's `AGENTS.md`, skills and the configured agent |
 | The released playbook | `start_session` on the `signal` MCP server, which the `beacon` entry tells the loop to call first |
 

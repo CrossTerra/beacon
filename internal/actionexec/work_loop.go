@@ -32,6 +32,24 @@ Your shell is gated: commands on the catch list wait for the person's answer in 
 Follow your proposals with beacon_action_status, and record what happened in Signal.
 When there is nothing to do, say so in one line and stop. Beacon wakes you when something you proposed changes, when the person writes, or after a while.`
 
+// workLoopInstructions adds the owner's configured checkouts and models to the fixed entry, so the loop
+// names them exactly instead of guessing (DEC-126). They come from agent-runs.json, never from Signal.
+func workLoopInstructions(s RunSettings) string {
+	var b strings.Builder
+	b.WriteString(WorkLoopInstructions)
+	b.WriteString("\n\nConfigured checkouts for agent.run (name: path; worktrees go under the root, one directory per worktree name):")
+	for _, c := range s.Checkouts {
+		fmt.Fprintf(&b, "\n- %s: %s", c.Name, c.Path)
+		if c.Worktrees != "" {
+			fmt.Fprintf(&b, " (worktree root %s)", c.Worktrees)
+		} else {
+			b.WriteString(" (no worktrees)")
+		}
+	}
+	b.WriteString("\nConfigured models: " + strings.Join(s.Models, ", ") + ".")
+	return b.String()
+}
+
 // WorkLoopOpening is the first message Beacon sends the work loop.
 const WorkLoopOpening = "Start your work loop."
 
@@ -398,7 +416,7 @@ func (h *WorkLoopHandler) start(ctx context.Context, loop *workLoop, agent, mode
 	h.mu.Lock()
 	loop.session, loop.state = session, "idle"
 	h.mu.Unlock()
-	if err := loop.client.PutInstruction(ctx, session, "beacon", WorkLoopInstructions); err != nil {
+	if err := loop.client.PutInstruction(ctx, session, "beacon", workLoopInstructions(h.runs.settings)); err != nil {
 		_ = loop.run.Stop()
 		return "instructions_unavailable"
 	}
