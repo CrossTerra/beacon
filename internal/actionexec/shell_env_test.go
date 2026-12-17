@@ -156,6 +156,15 @@ func TestLoginShellSetting(t *testing.T) {
 	if err := write("/bin/bash"); err != nil {
 		t.Fatal(err)
 	}
+	// A trusted link to a shell, as /bin is to /usr/bin on many Linux systems, resolves to the shell itself.
+	shell := fixtureShell(t, "")
+	link := filepath.Join(filepath.Dir(shell), "linked-shell")
+	checkWorktreeFixture(t, os.Symlink(shell, link))
+	b := `{"models":["a/b"],"checkouts":[{"name":"c","path":"` + dir + `"}],"login_shell":"` + link + `"}`
+	checkWorktreeFixture(t, os.WriteFile(filepath.Join(dir, runSettingsName), []byte(b), 0o600))
+	if s, err := ReadRunSettings(dir); err != nil || s.LoginShell != shell {
+		t.Fatalf("a linked shell: %v %+v", err, s)
+	}
 	for _, bad := range []string{"bash", "/bin/../bin/bash", "/no/such/shell", dir} {
 		if err := write(bad); err == nil || !strings.Contains(err.Error(), "login_shell") {
 			t.Fatalf("%q: %v", bad, err)

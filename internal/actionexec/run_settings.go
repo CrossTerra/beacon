@@ -238,8 +238,13 @@ func ReadRunSettings(dir string) (*RunSettings, error) {
 			return nil, runSettingsError("work_loop.wake_minutes", "use an integer from 0 (off) to 1440")
 		}
 	}
-	if s.LoginShell != "" && (!ValidOpenCodePath(s.LoginShell) || supervisor.CheckTrustedExecutable(s.LoginShell) != nil) {
-		return nil, runSettingsError("login_shell", "use the absolute path of a trusted shell executable, such as /bin/bash")
+	if s.LoginShell != "" {
+		// Resolve trusted links, as for OpenCode and Git: on many Linux systems /bin is a link to /usr/bin.
+		resolved, err := supervisor.ResolveTrustedExecutable(s.LoginShell)
+		if !ValidOpenCodePath(s.LoginShell) || err != nil || !ValidOpenCodePath(resolved) {
+			return nil, runSettingsError("login_shell", "use the absolute path of a trusted shell executable, such as /bin/bash")
+		}
+		s.LoginShell = resolved
 	}
 	for i, dir := range s.Path {
 		if !absolutePath(dir) || strings.ContainsRune(dir, ':') {
