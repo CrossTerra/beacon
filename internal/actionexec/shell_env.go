@@ -60,7 +60,7 @@ func LoginShellEnv(ctx context.Context, shell, home, user string) ([]string, err
 	case err != nil && !errors.As(err, &exited):
 		return nil, loginShellError(fmt.Sprintf("could not run: %v", err))
 	case !found:
-		return nil, loginShellError(fmt.Sprintf("printed no environment (exit status %d)", cmd.ProcessState.ExitCode()))
+		return nil, loginShellError(fmt.Sprintf("printed no environment (%s)", cmd.ProcessState))
 	}
 	return shellEnvironment(printed, home, user), nil
 }
