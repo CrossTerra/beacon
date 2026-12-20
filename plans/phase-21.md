@@ -286,8 +286,12 @@ event or sweep runs; the lease writes no `beacon.lease_moved`; a fallback claim 
 Exit gate: the end-to-end collector mode against a fixture Signal sends no ask fields, checked by the call
 inventory's request checker.
 
-**Checkpoint (DEC-137).** The commit after slice 3 is the last build with approvals and agents. It is tagged so the
-owner can stay on it until the cutover below. Slices 4 to 10 land on main as each is ready.
+**Checkpoint (DEC-137).** The commit after slice 3 is the last build with approvals and agents. It is tagged for one
+purpose: the owner keeps using approvals and agent runs on it while Station takes over his daily use. Its lifetime
+ends at the owner's cutover to the slice 10 build ([Cutover for the owner](#cutover-for-the-owner)), and that cutover
+comes before Signal plan 13.10 slice 4 is deployed (step 8 of the [order](#order-across-beacon-and-signal-dec-136)).
+From Signal's slice 4 on, a checkpoint install would call routes Signal has removed, so none may still be running.
+Slices 4 to 10 land on main as each is ready.
 
 ### Slice 4 — Remove agents and the OpenCode gate
 
@@ -349,7 +353,7 @@ The rest of the approval service: the journal and record delivery (`POST /api/ap
 `setup verify-signal`, `setup --signal`, the origin and passkey setup flags, `status --review`, `egress --state-dir`,
 `internal/approval` (what is left), `internal/approvalserve`, `internal/actsocket`, `internal/review`,
 `internal/passkey`, `internal/webauthn`, `internal/spike`, `internal/cutover`, `internal/notice`, the review origin,
-the write vault. `beacon serve` becomes the collector service above. `setup --pair` requests `{"roles":["collector"]}`
+the write vault. `beacon setup --check-stopped` stays. `beacon serve` becomes the collector service above. `setup --pair` requests `{"roles":["collector"]}`
 and stores only the collector key. The installer drops `--origin` and passkey registration. Docs:
 `docs/approvals.md` and `docs/go-approvals.md` are deleted, with their collector sections (paired collector rules,
 the unattended vault) moved to `docs/rules.md` and `docs/configuration.md`; `docs/install.md`, `docs/supervision.md`,
@@ -451,15 +455,19 @@ on other people's Beacons, which the owner upgrades (13.10-D22).
 | 5 | Beacon | Slice 5, remove `beacon mcp` and `beacon connect`. | Steps 2 and 3 |
 | 6 | Beacon | Slices 6 to 10. Slice 8 pairs with `{"roles":["collector"]}`. Slice 10 publishes contract format 4 and a collector-only `TestE2E`. | Step 5 |
 | 7 | Signal | Slice 3, pin the collector-only Beacon: `beacon.lock` to Beacon's slice 10 commit, format 4, the format 4 capability names, and conformance and end-to-end reduced to pairing and collection. | Step 6 |
-| 8 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Step 7 |
+| 8 | Owner | The owner's cutover to the slice 10 build (below): record delivery drained, the outbox drained, approval state retired. This ends the checkpoint build. Signal neither waits on nor checks it; it is the owner's own step before he deploys Signal's slice 4. | Step 6 |
+| 9 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Steps 7 and 8 |
 
 What makes each step safe:
 
 - Until step 7, Signal's pin stays on an older Beacon commit, so Beacon's slices do not affect Signal's CI.
 - Beacon's slice 3 build already sends no ask fields, and the fallback claims it keeps carry no `to`, `closes` or
   `outcome`, so Signal's slice 6 refuses nothing an upgraded collector sends. Entries an older build stored in an
-  outbox before slice 3 still carry ask fields and are resent as stored (DEC-8); Signal would refuse them finally.
-  The owner drains or discards them when upgrading.
+  outbox before slice 3 still carry ask fields and are resent as stored (DEC-8). Signal accepts them until its slice
+  6, and the owner's cutover (step 8) checks that none is still pending before Signal's slice 4.
+- The checkpoint build still calls the questions, playbook and app-record routes and still asks for three pairing
+  roles. Step 8 retires the owner's checkpoint install before Signal's slices 4 and 5 remove those routes and roles.
+  Other people's installs are the owner's to handle (13.10-D22); neither plan waits on or checks them.
 - Signal's slice 5 makes a pairing with no `roles` mean `collector` and refuses the other roles; Beacon's slice 8
   already asks only for `collector`. Beacon's slice 2 stops requiring the `approval_app` field in actor replies, so
   Signal's slices 5 and 8 can deactivate the app actors and drop the field.
@@ -483,19 +491,32 @@ What the owner loses from Beacon, with no Beacon replacement:
 - `beacon mcp`, `start_session` from Beacon and `beacon connect`;
 - records of approvals, runs and windows in Signal.
 
-Steps:
+Steps. The whole cutover happens after Beacon's slice 10 lands and before Signal plan 13.10 slice 4 is deployed
+(step 8 of the [order](#order-across-beacon-and-signal-dec-136)):
 
-1. Stay on the checkpoint build until Station covers the owner's daily use.
+1. Stay on the checkpoint build until Station covers the owner's daily use, and no later than the point where
+   Signal's slice 4 is ready to deploy.
 2. When Signal plan 13.10 slice 1 is deployed, make an assistant key on Signal's website, reconnect each AI app to
    Signal directly, and remove its `signal` entry that runs `beacon mcp`.
-3. Before upgrading: end any approve-all window, let runs finish or stop them, withdraw pending proposals, and check
-   `beacon status` shows no blocked or pending record delivery. Records still in the journal are never delivered
-   after the upgrade.
-4. Run the installer at the slice 10 commit. Check `beacon doctor` and `beacon status`.
-5. Run `beacon setup --retire-approvals`; revoke the approval-app and assistant keys in Signal (Signal's slice 5
-   migration also revokes them); remove the Tailscale Serve mapping if one exists.
+3. On the checkpoint build, before upgrading: end any approve-all window, let runs finish or stop them, withdraw
+   pending proposals, and check `beacon status` shows no blocked or pending record delivery. Records still in the
+   journal are never delivered after the upgrade.
+4. Run `scripts/install.sh` at the slice 10 commit. The installer stops the service, installs and starts it again.
+5. Check `beacon outbox` lists no pending entry. An entry stored before slice 3 still carries ask fields; Signal
+   accepts it until its slice 6, so let the collector send it now.
+6. Stop the service. On macOS: `launchctl bootout "gui/$(id -u)/dev.beacon.serve"`. On Linux:
+   `systemctl --user stop beacon`. `beacon setup --check-stopped` confirms the instance lock is free.
+7. Run `beacon setup --retire-approvals`. It refuses while the service holds the instance lock.
+8. Start the service again. On macOS:
+   `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.beacon.serve.plist"`. On Linux:
+   `systemctl --user start beacon`.
+9. Verify: `beacon status --service` reports the service running, `beacon status` shows a new pass, and
+   `beacon doctor` reports no `retired_state`.
+10. Revoke the approval-app and assistant keys in Signal (Signal's slice 5 migration also revokes them), and remove
+    the Tailscale Serve mapping if one exists.
 
-Other people's Beacons are the owner's to upgrade (Winton, 20 Dec 2026). Neither plan waits on them.
+Other people's Beacons are the owner's to upgrade (Winton, 20 Dec 2026; 13.10-D22). Neither plan waits on or checks
+them.
 
 ## How `AGENTS.md` will read
 
