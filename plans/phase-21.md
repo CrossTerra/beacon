@@ -1,7 +1,9 @@
 # Phase 21 — Beacon is a collector only
 
-**Status:** proposed. No code yet. DEC-128 to DEC-136. Coordinated with Signal's plan to remove asks, questions,
-the approval app and app records. Done in ten slices, each one pull request with every gate passing.
+**Status:** proposed. No code yet. DEC-128 to DEC-139. Coordinated with
+[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/no-asks-plan/plans/phase-13/13.10-no-asks.md),
+which removes asks, agent questions and the approval app from Signal. Done in ten slices, each one pull request with
+every gate passing.
 
 ## The problem
 
@@ -51,7 +53,7 @@ Three things make this more than a deletion.
 - **Signal tests the Beacon it pins.** Signal's `beacon.lock` pins a Beacon commit and contract format. Signal's CI
   checks every pinned fixture and runs that Beacon's real end-to-end suite, which pairs three roles, answers a
   question, publishes playbook changes and drains app records. Signal can remove those routes only after it pins a
-  Beacon that no longer calls them, and after every live Beacon has been upgraded to such a build.
+  Beacon that no longer calls them.
 
 ## Decisions
 
@@ -66,6 +68,9 @@ Three things make this more than a deletion.
 | DEC-134 | Contract format 4 is the collector boundary only. |
 | DEC-135 | Retired approval state is archived by an explicit command. |
 | DEC-136 | Beacon changes first, then Signal. |
+| DEC-137 | The last build with approvals is tagged; the removals land as they are ready. |
+| DEC-138 | Phase 9, local agent sessions as a source, is dropped. |
+| DEC-139 | What Beacon drops has no Beacon replacement. |
 
 The full text is in the [plan of plans](README.md#decisions).
 
@@ -159,7 +164,9 @@ The seal and pin stay. They catch accidental edits, copies from another pairing,
 outside Beacon's commands. They were never a defence against a same-user process: the key is in a `0600` file that
 process can read (trust model, paired config). What goes is the passkey's **presence check**: a steered agent with
 a shell can now edit the rules and run `beacon rules apply` in a pseudo-terminal. The terminal prompt is the same
-strength the trust model already accepts for the Gmail email-text opt-in (DEC-63). See open question 1.
+strength the trust model already accepts for the Gmail email-text opt-in (DEC-63). The owner accepted this
+(Winton, 20 Dec 2026): the passkey is removed, and the terminal check is the only check (DEC-131). The same holds for
+restriction confirmations (DEC-132).
 
 ### Personal restrictions (DEC-132)
 
@@ -174,7 +181,15 @@ confirmations carry over unchanged. A confirmation is still consent, not proof o
 
 - The projection stops writing `to`, `priority`, `due_at` and `closes`. The outbox stops computing open asks.
   Resolution events, the resolution sweep and its budget file, `close_only`, `close_siblings_before` and
-  `beacon.lease_moved` go.
+  `beacon.lease_moved` (the only collector event with `outcome`) go.
+- Nothing replaces `ask: me` (Winton, 20 Dec 2026). The collector sends no field saying an item is for the person,
+  and Signal adds no attention section for it.
+- The lease's keyed claim events stay. Signal keeps claims without asks: a `claim:` key that one holder records on a
+  thread, with `metadata.run`, no `to`, no closing and no release (Signal DEC-172, 13.10 Q2). Beacon's claims already
+  have that shape: since DEC-39 a claim asks no one and closes nothing, and Signal requires only `metadata.run` on a
+  `claim:` key. The fallback is unchanged, used as today when a compatible server does not advertise
+  `collector.leases` or answers its route with `404`. Only the `beacon.lease_moved` clean-up of claims an older
+  version wrote as self-asks goes; the one-time `thread.archived` of their thread stays, no longer waiting for it.
 - The rule keys `ask`, `priority`, `close_by_others` and `close_when_resolved` are **accepted and ignored** for now,
   with a `rules check` warning (`ask_keys_ignored`). Paired rules files are pinned and contain `ask: me`; refusing
   the keys would stop every paired collector until the person edits and applies, and ignoring them can only send
@@ -261,18 +276,18 @@ the fixture vault, and pairing verifies against a fake Signal whose actor replie
 
 ### Slice 3 — The collector asks no one (DEC-133)
 
-As in the design notes. If Signal confirms it removes keyed claim events, the lease's event-claim fallback goes in
-this slice too and `collector.leases` becomes required (open question 4).
+As in the design notes. The lease's keyed claim-event fallback stays, without `beacon.lease_moved`.
 
 Tests: no body carries `to`, `priority`, `due_at` or `closes`, from rules with the old keys, own acts, Slack DMs and
 `outbox retry --rejected`; old keys parse with a warning; the old starter bytes are still recognised; no resolution
-event or sweep runs; the lease writes no `beacon.lease_moved`.
+event or sweep runs; the lease writes no `beacon.lease_moved`; a fallback claim still carries its `claim:` key and
+`metadata.run`, and no `to`, `closes` or `outcome`.
 
 Exit gate: the end-to-end collector mode against a fixture Signal sends no ask fields, checked by the call
 inventory's request checker.
 
-**Checkpoint.** The commit after slice 3 is the last build with approvals and agents. It is tagged so the owner
-can stay on it until the cutover below (open question 6).
+**Checkpoint (DEC-137).** The commit after slice 3 is the last build with approvals and agents. It is tagged so the
+owner can stay on it until the cutover below. Slices 4 to 10 land on main as each is ready.
 
 ### Slice 4 — Remove agents and the OpenCode gate
 
@@ -292,7 +307,8 @@ lists no agent or permit type.
 
 ### Slice 5 — Remove `beacon mcp` and `beacon connect` (DEC-129)
 
-Needs Signal's direct assistant connection to be live (cross-repo step S1) and the owner's apps reconnected.
+Needs Signal plan 13.10 slice 1 (connect without Beacon) deployed and the owner's AI apps reconnected to Signal
+directly.
 Removes `beacon mcp` and all its tools, `beacon connect`, the session playbook cache, the assistant vault slot's
 readers, the `doctor` MCP checks (moving `installedConnectBinary` where `doctor` still needs it). Docs:
 `docs/assistant-setup.md`, `docs/commands.md`, `docs/install.md` ("Use Signal in your AI app"), `docs/trust-model.md`
@@ -373,7 +389,7 @@ role keys, retirement leaves a collector that still verifies its seal and sends,
   `merge-when-ready-records.json`, `review-loop-*.json`, `playbook-*.json`.
 - `TestE2E` has one mode, the collector, including collector-only pairing. Its file keys for questions, drafts,
   restores, FYIs and owners go; an unknown key still fails the test, so Signal's harness drops them when it moves its
-  pin (step S4).
+  pin (Signal plan 13.10 slice 3).
 - Rewrite `AGENTS.md`, `README.md`, `docs/audit.md`, `docs/development.md` and `contracts/README.md` as below.
 
 Exit gate: `scripts/contract-order.sh` passes against main with the format increase, and the request checker
@@ -421,25 +437,31 @@ still collects and sends.
 
 ## Order across Beacon and Signal (DEC-136)
 
-Signal's plan removes asks, the approval app role, app records, the questions inbox and Beacon approval text. The
-order below keeps every live Beacon and every pinned test working at each step. "Live Beacons" are the owner's and
-the pilot participants' installs.
+[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/no-asks-plan/plans/phase-13/13.10-no-asks.md)
+removes asks, agent questions and the approval app from Signal, in slices 1 to 8. Both plans describe this one order. Signal's plan calls Beacon's slice 10 build "B1". The order is technical: it keeps Signal's pinned tests and
+an upgraded Beacon working at every step. It does not wait on other people's Beacons, which the owner upgrades.
 
 | Step | Repository | What | Needs |
 | --- | --- | --- | --- |
-| S1 | Signal | Direct assistant connection: Signal issues an assistant key for the person's agent (and rotates and revokes it) without Beacon; its HTTP MCP endpoint accepts that key; its own MCP instructions and tools start a session (the playbook, standing instructions and current work `start_session` assembled in Beacon); setup docs per app (OpenCode, Claude Code, Claude Desktop, Codex). | — |
-| S2 | Signal | Confirm `POST /api/beacon/pair` accepts `{"roles":["collector"]}`, the collector key can read `GET /api/actors/{person}` and `GET /api/capabilities`, and a role's keys can be revoked without disconnecting the collector. | — |
-| B1 | Beacon | Slices 1 to 3. | S2 for slice 2's person read |
-| C1 | Owner | Reconnect AI apps to Signal directly. | S1 |
-| B2 | Beacon | Slices 4 to 10, in order. Slice 5 needs C1. | B1 |
-| C2 | Owner, pilot participants | Cut over to the slice 10 build (below), run `--retire-approvals`, revoke the approval-app and assistant keys. | B2 |
-| S3 | Signal | Drop the `approval_app` field from actor replies, and stop accepting `to` and `closes` from collectors, once every live Beacon runs slice 3 or later and its outbox has no pending entry carrying them. | B1 live everywhere |
-| S4 | Signal | Move `beacon.lock` to the slice 10 commit (format 4) in one pull request that drops the fixture readers and capability decisions for removed names and the harness's removed e2e keys. | B2 |
-| S5 | Signal | Remove the questions routes, the playbook claim routes Beacon used, `/api/app-records`, the approval-app and assistant pairing roles, and the ask and question parts of attention and the queue. | S4, C2 |
+| 1 | Beacon | Slices 1 to 4. The collector-key reads slice 2 starts using (`GET /api/capabilities`, `GET /api/actors/{person}`) are collector routes in Signal plan 13.10's Beacon contract. | — |
+| 2 | Signal | Slice 1, connect without Beacon: assistant keys made on the website, direct HTTP MCP, MCP text that names no Beacon tool or `start_session`. | — |
+| 3 | Owner | Reconnect AI apps to Signal directly with a website-made key. | Step 2 deployed |
+| 4 | Signal | Slice 2, stop teaching and offering asks and questions over MCP and the website. HTTP is unchanged, because the pinned Beacon still calls it. | Step 2 |
+| 5 | Beacon | Slice 5, remove `beacon mcp` and `beacon connect`. | Steps 2 and 3 |
+| 6 | Beacon | Slices 6 to 10. Slice 8 pairs with `{"roles":["collector"]}`. Slice 10 publishes contract format 4 and a collector-only `TestE2E`. | Step 5 |
+| 7 | Signal | Slice 3, pin the collector-only Beacon: `beacon.lock` to Beacon's slice 10 commit, format 4, the format 4 capability names, and conformance and end-to-end reduced to pairing and collection. | Step 6 |
+| 8 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Step 7 |
 
-Until S4, Signal's pin stays on an older Beacon commit and its CI is unaffected by Beacon's slices. Until S5, an
-un-upgraded Beacon keeps working. Before S3 stops accepting `to` and `closes`, check the live outboxes: pending
-entries stored before slice 3 are resent as stored, and a refusal would drop them.
+What makes each step safe:
+
+- Until step 7, Signal's pin stays on an older Beacon commit, so Beacon's slices do not affect Signal's CI.
+- Beacon's slice 3 build already sends no ask fields, and the fallback claims it keeps carry no `to`, `closes` or
+  `outcome`, so Signal's slice 6 refuses nothing an upgraded collector sends. Entries an older build stored in an
+  outbox before slice 3 still carry ask fields and are resent as stored (DEC-8); Signal would refuse them finally.
+  The owner drains or discards them when upgrading.
+- Signal's slice 5 makes a pairing with no `roles` mean `collector` and refuses the other roles; Beacon's slice 8
+  already asks only for `collector`. Beacon's slice 2 stops requiring the `approval_app` field in actor replies, so
+  Signal's slices 5 and 8 can deactivate the app actors and drop the field.
 
 ## Cutover for the owner
 
@@ -463,16 +485,16 @@ What the owner loses from Beacon, with no Beacon replacement:
 Steps:
 
 1. Stay on the checkpoint build until Station covers the owner's daily use.
-2. When Signal ships S1, reconnect each AI app to Signal directly and remove its `signal` entry that runs
-   `beacon mcp`.
+2. When Signal plan 13.10 slice 1 is deployed, make an assistant key on Signal's website, reconnect each AI app to
+   Signal directly, and remove its `signal` entry that runs `beacon mcp`.
 3. Before upgrading: end any approve-all window, let runs finish or stop them, withdraw pending proposals, and check
    `beacon status` shows no blocked or pending record delivery. Records still in the journal are never delivered
    after the upgrade.
 4. Run the installer at the slice 10 commit. Check `beacon doctor` and `beacon status`.
-5. Run `beacon setup --retire-approvals`; revoke the approval-app and assistant keys in Signal; remove the Tailscale
-   Serve mapping if one exists.
+5. Run `beacon setup --retire-approvals`; revoke the approval-app and assistant keys in Signal (Signal's slice 5
+   migration also revokes them); remove the Tailscale Serve mapping if one exists.
 
-Pilot participants follow steps 3 to 5 and get a new pilot release (DEC-70).
+Other people's Beacons are the owner's to upgrade (Winton, 20 Dec 2026). Neither plan waits on them.
 
 ## How `AGENTS.md` will read
 
@@ -509,12 +531,13 @@ and what assistants can see or do are removed in the slices that remove those fe
 The repository adds "Amended by DEC-NN." to a decision in the same pull request as the decision that amends it
 (DEC-80), and marks a phase superseded once its replacement is built (phase 7a). This plan follows both:
 
-- In this pull request, each decision DEC-128 to DEC-136 replaces ends with "Superseded by DEC-NN.", and each it
+- In this pull request, each decision DEC-128 to DEC-139 replaces ends with "Superseded by DEC-NN.", and each it
   changes ends with "Amended by DEC-NN.". The text is otherwise unchanged.
 - In this pull request, the phase table rows for phases 15 to 20 note that phase 21 removes them. The slice that
   removes a phase's code changes its status to "superseded", saying what was built and what removed it, and changes
   the status line of its plan file, as phase 7a's does.
-- Phase 9 (local agent sessions as a source, DEC-26) is pending and unbuilt; see open question 8.
+- Phase 9 (local agent sessions as a source, DEC-26) was pending and unbuilt. This pull request marks it dropped
+  (DEC-138), with DEC-26 superseded and its change-marker row noted.
 
 ## Out of scope
 
@@ -523,35 +546,19 @@ The repository adds "Amended by DEC-NN." to a decision in the same pull request 
 - Phase 5 (releasing held items and rule proposals from dismissals in the terminal), which stays pending.
 - Changing what any source reads or any rule sends, apart from the ask fields.
 
-## Open questions for the owner
+## Questions the owner decided
 
-1. **Passkey on rules changes.** Removing it removes the only presence check between a steered agent with a shell
-   and a widening of what Beacon sends: the agent can edit the rules and run `beacon rules apply` in a
-   pseudo-terminal. It was never a cryptographic boundary (a same-user process can already forge the seal), and the
-   same terminal check already guards the Gmail email-text opt-in. Station's runs could hold
-   `beacon rules apply` and `beacon restrictions confirm` for approval, but in the owner's own interactive sessions,
-   where agents run commands directly, nothing would. Recommended: remove it, as planned, and accept that risk.
-   Keeping it would keep a passkey ceremony, a browser page and WebAuthn in Beacon for this one purpose. The same
-   applies to restriction confirmations.
-2. **What replaces `ask: me`.** With asks gone from Signal, should the collector still tell Signal an item is for
-   the person, for example as a plain field such as `addressed`, so Signal's attention can find it? This depends on
-   what Signal's plan uses instead of `to`. Recommended: send nothing new in this phase; add a field later if Signal
-   asks for one.
-3. **Old ask keys in rules.** Accept and ignore with a warning (recommended, so no paired collector stops), or refuse
-   them so the person removes them?
-4. **Keyed claim events.** Signal's plan removes "claims". Does that include the keyed claim events the lease falls
-   back to when a server lacks the lease API (Signal DEC-172)? If so, slice 3 removes the fallback and requires
-   `collector.leases`.
-5. **Retiring local state.** An explicit `--retire-approvals` that archives history and deletes secrets
-   (recommended), automatic retirement at the first start of the new build, or only documenting the files?
-6. **The checkpoint build.** Tag the commit after slice 3 so the owner can stay on it, and land slices 4 to 10 on main
-   as they are ready (recommended), or hold them until the owner is ready to cut over?
-7. **Playbook publishing.** Slice 6 removes the only passkey-confirmed way to publish, restore and change owners of
-   the organization playbook through Beacon. Does Signal's plan provide it on Signal's website first, or is it
-   dropped?
-8. **Phase 9.** Keep local agent sessions as a planned source (DEC-26), or drop it, since agents are now entirely
-   outside Beacon? Recommended: drop it.
-9. **Writes without an equivalent.** Deferred merges gated on Bugbot and CI at a reviewed head, Gmail sends with
-   read-back and HubSpot drafts have no equivalent in a shell command. Accept the loss, or have Station provide them
-   before the owner cuts over?
-10. **Pilot participants.** Who upgrades them, and by when? Signal's S5 waits for them.
+Winton answered the plan's open questions on 20 Dec 2026:
+
+| Question | Decision |
+| --- | --- |
+| Keep the passkey on rules changes? | No. `beacon rules apply` in a terminal, with `y` or the typed `send more` (DEC-131), and the same for restriction confirmations (DEC-132). |
+| What replaces `ask: me`? | Nothing. The collector sends no field saying an item is for the person; Signal adds no attention section for it (DEC-133). |
+| Old ask keys in rules? | Accepted and ignored, with a `rules check` warning (DEC-133). |
+| The lease's keyed claim events? | Kept. Signal keeps `claim:` keys without asks, and Beacon's claims already ask no one (DEC-133). |
+| Retiring local state? | An explicit command, `beacon setup --retire-approvals` (DEC-135). |
+| The checkpoint build? | Tag the slice 3 build; land slices 4 to 10 as they are ready (DEC-137). |
+| Playbook publishing, restores and owner changes? | Beacon drops them. Signal freezes releases at the current release until the playbook's own retirement; reads keep working (DEC-139, Signal plan 13.10 Q3). |
+| Phase 9? | Dropped (DEC-138). |
+| Deferred merges, Gmail sends with read-back, HubSpot drafts? | The loss is accepted. Agents use `gh` and `gog` in their shell, and whatever runs agents holds those commands for the person's approval. Beacon provides none of it (DEC-139). |
+| Other people's Beacons? | The owner handles their upgrades. No step waits on them (DEC-136). |
