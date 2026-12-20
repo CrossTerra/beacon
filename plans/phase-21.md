@@ -185,7 +185,7 @@ confirmations carry over unchanged. A confirmation is still consent, not proof o
 - Nothing replaces `ask: me` (Winton, 20 Dec 2026). The collector sends no field saying an item is for the person,
   and Signal adds no attention section for it.
 - The lease's keyed claim events stay. Signal keeps claims without asks: a `claim:` key that one holder records on a
-  thread, with `metadata.run`, no `to`, no closing and no release (Signal DEC-172, 13.10 Q2). Beacon's claims already
+  thread, with `metadata.run`, no `to`, no closing and no release (Signal DEC-172, 13.10-D18). Beacon's claims already
   have that shape: since DEC-39 a claim asks no one and closes nothing, and Signal requires only `metadata.run` on a
   `claim:` key. The fallback is unchanged, used as today when a compatible server does not advertise
   `collector.leases` or answers its route with `404`. Only the `beacon.lease_moved` clean-up of claims an older
@@ -420,11 +420,11 @@ still collects and sends.
 
 ## Signal routes Beacon uses
 
-| Route | Bearer | After this phase |
+| Route | Bearer today | After this phase |
 | --- | --- | --- |
-| `GET /api/capabilities` | pairing code; approval app (collector only without one) | Stays, with the pairing code and the collector key (slice 2) |
+| `GET /api/capabilities` | pairing code; approval app (collector only without one) | Stays. The pairing code before the exchange; the collector key from slice 2 on (the approval-app key only before slice 2) |
 | `POST /api/beacon/pair` | pairing code | Stays, requesting only `collector` (slice 8) |
-| `GET /api/me`, `GET /api/actors/{id}`, `GET /api/api-keys?limit=100` | collector; approval app and assistant for their own roles; approval app for the person | Stays for the collector only, including the person read (slice 2) |
+| `GET /api/me`, `GET /api/actors/{id}`, `GET /api/api-keys?limit=100` | collector; approval app and assistant for their own roles; approval app for the person | Stays, with the collector key only from slice 2 on: pairing verification of the collector role, the person read and the relay grant check. The approval-app key reads the person only before slice 2; the approval-app and assistant role checks go with their roles (slice 8) |
 | `POST /api/events` (collector events, `beacon.status`, fallback lease claims) | collector | Stays, without ask fields (slice 3) |
 | `POST /api/leases` | collector | Stays |
 | `GET /api/restrictions` | collector | Stays |
@@ -438,8 +438,9 @@ still collects and sends.
 ## Order across Beacon and Signal (DEC-136)
 
 [Signal plan 13.10](https://github.com/CrossTerra/signal/blob/no-asks-plan/plans/phase-13/13.10-no-asks.md)
-removes asks, agent questions and the approval app from Signal, in slices 1 to 8. Both plans describe this one order. Signal's plan calls Beacon's slice 10 build "B1". The order is technical: it keeps Signal's pinned tests and
-an upgraded Beacon working at every step. It does not wait on other people's Beacons, which the owner upgrades.
+removes asks, agent questions and the approval app from Signal, in slices 1 to 8. Both plans describe this one order.
+The order is technical: it keeps Signal's pinned tests and an upgraded Beacon working at every step. It does not wait
+on other people's Beacons, which the owner upgrades (13.10-D22).
 
 | Step | Repository | What | Needs |
 | --- | --- | --- | --- |
@@ -558,7 +559,7 @@ Winton answered the plan's open questions on 20 Dec 2026:
 | The lease's keyed claim events? | Kept. Signal keeps `claim:` keys without asks, and Beacon's claims already ask no one (DEC-133). |
 | Retiring local state? | An explicit command, `beacon setup --retire-approvals` (DEC-135). |
 | The checkpoint build? | Tag the slice 3 build; land slices 4 to 10 as they are ready (DEC-137). |
-| Playbook publishing, restores and owner changes? | Beacon drops them. Signal freezes releases at the current release until the playbook's own retirement; reads keep working (DEC-139, Signal plan 13.10 Q3). |
+| Playbook publishing, restores and owner changes? | Beacon drops them. Signal freezes releases at the current release until the playbook's own retirement; reads keep working (DEC-139, Signal 13.10-D19). |
 | Phase 9? | Dropped (DEC-138). |
 | Deferred merges, Gmail sends with read-back, HubSpot drafts? | The loss is accepted. Agents use `gh` and `gog` in their shell, and whatever runs agents holds those commands for the person's approval. Beacon provides none of it (DEC-139). |
 | Other people's Beacons? | The owner handles their upgrades. No step waits on them (DEC-136). |
