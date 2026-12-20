@@ -212,7 +212,8 @@ Until slice 8 the journal still exists, and a live journal holds frames for the 
 must not refuse them, and must not act on them. A removed type's proposal that has not ended is ended locally with
 the fixed outcome `retired` when the service starts; it is never dispatched, retried, read back or delivered. A
 provider write whose outcome was unknown stays unknown: Beacon says so in `beacon status` and keeps the record in the
-journal, and the person checks the provider. This is why the cutover drains first.
+journal, and the person checks the provider. This is why the cutover drains approval records on the checkpoint
+build, before installing a build that no longer calls `/api/app-records`.
 
 ### Retired state (DEC-135)
 
@@ -278,10 +279,17 @@ the fixture vault, and pairing verifies against a fake Signal whose actor replie
 
 As in the design notes. The lease's keyed claim-event fallback stays, without `beacon.lease_moved`.
 
+For the owner's cutover, this slice also makes `beacon status` say how many approval records still wait for
+delivery to Signal. Today it prints only `Record delivery: not blocked` or `Record delivery: blocked at …`, from the
+journal's blocked head, and nothing prints the journal's count of records waiting (`DeliveryStatus().Waiting`), so
+"not blocked" does not show that nothing is waiting. The line becomes `Record delivery: not blocked; N records
+waiting`, or the blocked text followed by the same count, read from the service over the socket as today.
+
 Tests: no body carries `to`, `priority`, `due_at` or `closes`, from rules with the old keys, own acts, Slack DMs and
 `outbox retry --rejected`; old keys parse with a warning; the old starter bytes are still recognised; no resolution
 event or sweep runs; the lease writes no `beacon.lease_moved`; a fallback claim still carries its `claim:` key and
-`metadata.run`, and no `to`, `closes` or `outcome`.
+`metadata.run`, and no `to`, `closes` or `outcome`; `beacon status` reports the waiting count for an empty queue,
+for records waiting behind a Signal outage, and with a blocked head.
 
 Exit gate: the end-to-end collector mode against a fixture Signal sends no ask fields, checked by the call
 inventory's request checker.
@@ -455,7 +463,7 @@ on other people's Beacons, which the owner upgrades (13.10-D22).
 | 5 | Beacon | Slice 5, remove `beacon mcp` and `beacon connect`. | Steps 2 and 3 |
 | 6 | Beacon | Slices 6 to 10. Slice 8 pairs with `{"roles":["collector"]}`. Slice 10 publishes contract format 4 and a collector-only `TestE2E`. | Step 5 |
 | 7 | Signal | Slice 3, pin the collector-only Beacon: `beacon.lock` to Beacon's slice 10 commit, format 4, the format 4 capability names, and conformance and end-to-end reduced to pairing and collection. | Step 6 |
-| 8 | Owner | The owner's cutover to the slice 10 build (below): record delivery drained, the outbox drained, approval state retired. This ends the checkpoint build. Signal neither waits on nor checks it; it is the owner's own step before he deploys Signal's slice 4. | Step 6 |
+| 8 | Owner | The owner's cutover to the slice 10 build (below): approval record delivery drained on the checkpoint build first, then the slice 10 install, the collector outbox drained, approval state retired. This ends the checkpoint build. Signal neither waits on nor checks it; it is the owner's own step before he deploys Signal's slice 4. | Step 6 |
 | 9 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Steps 7 and 8 |
 
 What makes each step safe:
@@ -498,21 +506,27 @@ Steps. The whole cutover happens after Beacon's slice 10 lands and before Signal
    Signal's slice 4 is ready to deploy.
 2. When Signal plan 13.10 slice 1 is deployed, make an assistant key on Signal's website, reconnect each AI app to
    Signal directly, and remove its `signal` entry that runs `beacon mcp`.
-3. On the checkpoint build, before upgrading: end any approve-all window, let runs finish or stop them, withdraw
-   pending proposals, and check `beacon status` shows no blocked or pending record delivery. Records still in the
-   journal are never delivered after the upgrade.
-4. Run `scripts/install.sh` at the slice 10 commit. The installer stops the service, installs and starts it again.
-5. Check `beacon outbox` lists no pending entry. An entry stored before slice 3 still carries ask fields; Signal
-   accepts it until its slice 6, so let the collector send it now.
-6. Stop the service. On macOS: `launchctl bootout "gui/$(id -u)/dev.beacon.serve"`. On Linux:
+3. On the checkpoint build: end any approve-all window, let runs finish or stop them, and withdraw pending
+   proposals, so no new approval records are made.
+4. Still on the checkpoint build, with the service running and Signal reachable, wait until `beacon status` prints
+   `Record delivery: not blocked; 0 records waiting`. If delivery is blocked, follow the guidance it prints
+   (`beacon act resume-delivery` once the cause is understood) and wait again. Only then upgrade: the slice 10 build
+   never calls `/api/app-records`, so an approval record still waiting at the install is never sent (it stays in the
+   archived journal), and Signal's slice 5 later removes the route and revokes the approval-app key.
+5. Run `scripts/install.sh` at the slice 10 commit. The installer stops the service, installs and starts it again.
+6. Let the collector outbox drain: `beacon outbox` lists no entry in state `pending`. This is different from
+   approval records: the slice 10 build still sends stored outbox entries, so draining them after the install is
+   fine. An entry stored before slice 3 still carries ask fields as stored (DEC-8); Signal accepts it until its
+   slice 6, which comes after this cutover.
+7. Stop the service. On macOS: `launchctl bootout "gui/$(id -u)/dev.beacon.serve"`. On Linux:
    `systemctl --user stop beacon`. `beacon setup --check-stopped` confirms the instance lock is free.
-7. Run `beacon setup --retire-approvals`. It refuses while the service holds the instance lock.
-8. Start the service again. On macOS:
+8. Run `beacon setup --retire-approvals`. It refuses while the service holds the instance lock.
+9. Start the service again. On macOS:
    `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.beacon.serve.plist"`. On Linux:
    `systemctl --user start beacon`.
-9. Verify: `beacon status --service` reports the service running, `beacon status` shows a new pass, and
-   `beacon doctor` reports no `retired_state`.
-10. Revoke the approval-app and assistant keys in Signal (Signal's slice 5 migration also revokes them), and remove
+10. Verify: `beacon status --service` reports the service running, `beacon status` shows a new pass, and
+    `beacon doctor` reports no `retired_state`.
+11. Revoke the approval-app and assistant keys in Signal (Signal's slice 5 migration also revokes them), and remove
     the Tailscale Serve mapping if one exists.
 
 Other people's Beacons are the owner's to upgrade (Winton, 20 Dec 2026; 13.10-D22). Neither plan waits on or checks
