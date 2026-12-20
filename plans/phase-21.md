@@ -1,7 +1,7 @@
 # Phase 21 — Beacon is a collector only
 
 **Status:** proposed. No code yet. DEC-128 to DEC-139. Coordinated with
-[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/no-asks-plan/plans/phase-13/13.10-no-asks.md),
+[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/main/plans/phase-13/13.10-no-asks.md),
 which removes asks, agent questions and the approval app from Signal. Done in ten slices, each one pull request with
 every gate passing.
 
@@ -67,7 +67,7 @@ Three things make this more than a deletion.
 | DEC-133 | The collector asks no one. |
 | DEC-134 | Contract format 4 is the collector boundary only. |
 | DEC-135 | Retired approval state is archived by an explicit command. |
-| DEC-136 | Beacon changes first, then Signal. |
+| DEC-136 | Beacon changes first, then the owner cuts over, then Signal pins format 4 and removes the rest. |
 | DEC-137 | The last build with approvals is tagged; the removals land as they are ready. |
 | DEC-138 | Phase 9, local agent sessions as a source, is dropped. |
 | DEC-139 | What Beacon drops has no Beacon replacement. |
@@ -304,10 +304,14 @@ Exit gate: the end-to-end collector mode against a fixture Signal sends no ask f
 inventory's request checker.
 
 **Checkpoint (DEC-137).** The commit after slice 3 is the last build with approvals and agents. It is tagged for one
-purpose: the owner keeps using approvals and agent runs on it while Station takes over his daily use. Its lifetime
-ends at the owner's cutover to the slice 10 build ([Cutover for the owner](#cutover-for-the-owner)), and that cutover
-comes before Signal plan 13.10 slice 4 is deployed (step 8 of the [order](#order-across-beacon-and-signal-dec-136)).
-From Signal's slice 4 on, a checkpoint install would call routes Signal has removed, so none may still be running.
+purpose: the owner keeps using approvals and agent runs on it while Station takes over his daily use. Its lifetime ends
+at the owner's cutover to the slice 10 build ([Cutover for the owner](#cutover-for-the-owner)), and that cutover comes
+before Signal plan 13.10 slice 3 is deployed (step 7 of the [order](#order-across-beacon-and-signal-dec-136)). From
+Signal's slice 3 on, Signal advertises only contract format 4's names, and the checkpoint build stops delivering
+approval records locally, though the route still exists: `SignalRecords.PostRecord` in `internal/approval/delivery.go`
+checks Signal's advertised capabilities before it sends each approval record and reports the record unavailable when
+`app_records` (or the record type's own capability) is missing. From Signal's slice 4 on, a checkpoint install would
+also call routes Signal has removed. So none may still be running when slice 3 deploys.
 Slices 4 to 10 land on main as each is ready.
 
 ### Slice 4 — Remove agents and the OpenCode gate
@@ -458,33 +462,40 @@ still collects and sends.
 
 ## Order across Beacon and Signal (DEC-136)
 
-[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/no-asks-plan/plans/phase-13/13.10-no-asks.md)
+[Signal plan 13.10](https://github.com/CrossTerra/signal/blob/main/plans/phase-13/13.10-no-asks.md)
 removes asks, agent questions and the approval app from Signal, in slices 1 to 8. Both plans describe this one order.
 The order is technical: it keeps Signal's pinned tests and an upgraded Beacon working at every step. It does not wait
 on other people's Beacons, which the owner upgrades (13.10-D22).
 
 | Step | Repository | What | Needs |
 | --- | --- | --- | --- |
-| 1 | Beacon | Slices 1 to 4. The collector-key reads slice 2 starts using (`GET /api/capabilities`, `GET /api/actors/{person}`) are collector routes in Signal plan 13.10's Beacon contract. | — |
+| 1 | Beacon | Slices 1 to 4, in parallel with steps 2 and 3. The collector-key reads slice 2 starts using (`GET /api/capabilities`, `GET /api/actors/{person}`) are collector routes in Signal plan 13.10's Beacon contract. | — |
 | 2 | Signal | Slice 1, connect without Beacon: assistant keys made on the website, direct HTTP MCP, MCP text that names no Beacon tool or `start_session`. | — |
-| 3 | Owner | Reconnect AI apps to Signal directly with a website-made key. | Step 2 deployed |
-| 4 | Signal | Slice 2, stop teaching and offering asks and questions over MCP and the website. HTTP is unchanged, because the pinned Beacon still calls it. | Step 2 |
-| 5 | Beacon | Slice 5, remove `beacon mcp` and `beacon connect`. | Steps 2 and 3 |
+| 3 | Signal | Slice 2, stop teaching and offering asks and questions over MCP and the website. HTTP and the advertised capabilities are unchanged, because the pinned Beacon and the owner's checkpoint build still use them. | Step 2 |
+| 4 | Owner | Reconnect AI apps to Signal directly with a website-made key. | Step 2 deployed |
+| 5 | Beacon | Slice 5, remove `beacon mcp` and `beacon connect`. | Steps 2 and 4 |
 | 6 | Beacon | Slices 6 to 10. Slice 8 pairs with `{"roles":["collector"]}`. Slice 10 publishes contract format 4 and a collector-only `TestE2E`. | Step 5 |
-| 7 | Signal | Slice 3, pin the collector-only Beacon: `beacon.lock` to Beacon's slice 10 commit, format 4, the format 4 capability names, and conformance and end-to-end reduced to pairing and collection. | Step 6 |
-| 8 | Owner | The owner's cutover to the slice 10 build (below): approval work settled or stopped and approval record delivery drained on the checkpoint build first, then the slice 10 install, the collector outbox drained, approval state retired. This ends the checkpoint build. Signal neither waits on nor checks it; it is the owner's own step before he deploys Signal's slice 4. | Step 6 |
-| 9 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Steps 7 and 8 |
+| 7 | Owner | The owner's cutover to the slice 10 build (below): on the checkpoint build, approval work settled or stopped and approval records delivered; then the slice 10 install, the collector outbox drained and approval state retired. This ends the checkpoint build. It must finish before Signal's slice 3 deploys, because the checkpoint build stops delivering approval records once Signal stops advertising `app_records`. Nothing in it needs Signal's slice 3: the slice 10 build uses only the collector capabilities, which Signal advertises throughout. Signal neither waits on nor checks it; it is the owner's own step before he deploys Signal's slice 3. | Step 6 |
+| 8 | Signal | Slice 3, pin the collector-only Beacon: `beacon.lock` to Beacon's slice 10 commit, format 4, the format 4 capability names, and conformance and end-to-end reduced to pairing and collection. | Steps 6 and 7 |
+| 9 | Signal | Slices 4 to 8: remove agent questions; remove the approval app (app records, approval-app routes, runners, `/api/actions`, the `approval_app` and `assistant` pairing roles, playbook writes that need the app); stop accepting asks (`to`, `priority`, `due_at`, `closes` and `outcome` refused as retired, claims kept without asks); the website and then Signal stop reading asks; drop the data. Beacon needs no further change. | Step 8 |
 
 What makes each step safe:
 
-- Until step 7, Signal's pin stays on an older Beacon commit, so Beacon's slices do not affect Signal's CI.
+- Until step 8, Signal's pin stays on an older Beacon commit, so Beacon's slices do not affect Signal's CI.
+- The owner's cutover (step 7) comes before Signal's slice 3 because of the checkpoint build's capability check:
+  `SignalRecords.PostRecord` in `internal/approval/delivery.go` checks Signal's advertised capabilities before it sends
+  each approval record and reports the record unavailable when `app_records` (or the record type's own capability) is
+  missing. Once slice 3 advertises only format 4's names, a checkpoint install stops delivering, though
+  `POST /api/app-records` still exists, and the cutover's drain could never finish. The slice 10 build needs only the
+  collector capabilities, which Signal advertises before and after slice 3.
 - Beacon's slice 3 build already sends no ask fields, and the fallback claims it keeps carry no `to`, `closes` or
   `outcome`, so Signal's slice 6 refuses nothing an upgraded collector sends. Entries an older build stored in an
   outbox before slice 3 still carry ask fields and are resent as stored (DEC-8). Signal accepts them until its slice
-  6, and the owner's cutover (step 8) checks that none is still pending before Signal's slice 4.
+  6, and the owner's cutover (step 7) checks that none is still pending before Signal's slice 3.
 - The checkpoint build still calls the questions, playbook and app-record routes and still asks for three pairing
-  roles. Step 8 retires the owner's checkpoint install before Signal's slices 4 and 5 remove those routes and roles.
-  Other people's installs are the owner's to handle (13.10-D22); neither plan waits on or checks them.
+  roles. Step 7 retires the owner's checkpoint install before Signal's slice 3 stops advertising those capabilities
+  and its slices 4 and 5 remove the routes and roles. Other people's installs are the owner's to handle (13.10-D22);
+  neither plan waits on or checks them.
 - Signal's slice 5 makes a pairing with no `roles` mean `collector` and refuses the other roles; Beacon's slice 8
   already asks only for `collector`. Beacon's slice 2 stops requiring the `approval_app` field in actor replies, so
   Signal's slices 5 and 8 can deactivate the app actors and drop the field.
@@ -508,11 +519,12 @@ What the owner loses from Beacon, with no Beacon replacement:
 - `beacon mcp`, `start_session` from Beacon and `beacon connect`;
 - records of approvals, runs and windows in Signal.
 
-Steps. The whole cutover happens after Beacon's slice 10 lands and before Signal plan 13.10 slice 4 is deployed
-(step 8 of the [order](#order-across-beacon-and-signal-dec-136)):
+Steps. The whole cutover happens after Beacon's slice 10 lands and before Signal plan 13.10 slice 3 is deployed
+(step 7 of the [order](#order-across-beacon-and-signal-dec-136)), because the checkpoint build stops delivering
+approval records once Signal stops advertising `app_records`:
 
-1. Stay on the checkpoint build until Station covers the owner's daily use, and no later than the point where
-   Signal's slice 4 is ready to deploy.
+1. Stay on the checkpoint build until Station covers the owner's daily use, and move off it before Signal's slice 3
+   deploys.
 2. When Signal plan 13.10 slice 1 is deployed, make an assistant key on Signal's website, reconnect each AI app to
    Signal directly, and remove its `signal` entry that runs `beacon mcp`.
 3. On the checkpoint build, settle or stop everything that can still make an approval record:
@@ -534,13 +546,13 @@ Steps. The whole cutover happens after Beacon's slice 10 lands and before Signal
    `Record delivery: not blocked; 0 records waiting`. With nothing in flight, this zero is final. If delivery is
    blocked, follow the guidance it prints (`beacon act resume-delivery` once the cause is understood) and wait
    again. Only then upgrade: the slice 10 build never calls `/api/app-records`, so an approval record still waiting
-   at the install is never sent (it stays in the archived journal), and Signal's slice 5 later removes the route and
-   revokes the approval-app key.
+   at the install is never sent (it stays in the archived journal). Signal's slice 3 then stops advertising
+   `app_records`, and its slice 5 removes the route and revokes the approval-app key.
 6. Run `scripts/install.sh` at the slice 10 commit. The installer stops the service, installs and starts it again.
 7. Let the collector outbox drain: `beacon outbox` lists no entry in state `pending`. This is different from
    approval records: the slice 10 build still sends stored outbox entries, so draining them after the install is
    fine. An entry stored before slice 3 still carries ask fields as stored (DEC-8); Signal accepts it until its
-   slice 6, which comes after this cutover.
+   slice 6, which comes after this cutover. Like the rest of the cutover, finish this before Signal's slice 3.
 8. Stop the service. On macOS: `launchctl bootout "gui/$(id -u)/dev.beacon.serve"`. On Linux:
    `systemctl --user stop beacon`. `beacon setup --check-stopped` confirms the instance lock is free.
 9. Run `beacon setup --retire-approvals`. It refuses while the service holds the instance lock.
