@@ -1,6 +1,6 @@
 # Phase 21 — Beacon is a collector only
 
-**Status:** slice 0 built (DEC-140); slices 1 to 11 proposed. DEC-128 to DEC-146; DEC-141 to DEC-146 amend the
+**Status:** slice 0 built (DEC-140); slices 1 to 11 proposed. DEC-128 to DEC-147; DEC-141 to DEC-147 amend the
 plan for the web page (22 Dec 2026). Coordinated with
 [Signal plan 13.10](https://github.com/CrossTerra/signal/blob/main/plans/phase-13/13.10-no-asks.md),
 which removes asks, agent questions and the approval app from Signal. Done in slices 1 to 10, then slice 4a (the
@@ -85,6 +85,7 @@ Three things make this more than a deletion.
 | DEC-144 | The web view lands before the review pages go; the filter editor comes last. |
 | DEC-145 | Everyone moves to the collector-only build; pilot participants upgrade by hand. |
 | DEC-146 | Assistants read the person's standing instructions through `beacon mcp`, as preferences. |
+| DEC-147 | `beacon mcp` passes Signal's server instructions through unchanged. |
 
 The full text is in the [plan of plans](README.md#decisions).
 
@@ -304,15 +305,16 @@ Built. Slice 5 waits on Signal, and assistants should stop being taught Beacon's
 `beacon mcp` keeps forwarding to Signal and verifying the assistant, and drops everything it added: `start_session`,
 the **Start Signal** prompt and instruction, the session and playbook cache, the routine, action, pull request
 status, Gmail, playbook and rules tools, Beacon's appended instructions, and the `question-asked` hint. It hides and
-refuses Signal's question, playbook, instruction history and runner tools and replaces Signal's server
-instructions with a record-only text Beacon owns. It offers `get_instructions` for the person's own standing
+refuses Signal's question, playbook, instruction history and runner tools. It replaced Signal's server instructions
+with a record-only text of its own until Signal's became record-only; since DEC-147 it passes Signal's through
+unchanged. It offers `get_instructions` for the person's own standing
 instructions only, without shared scopes (DEC-146). `beacon connect` no longer prints a **Start Signal** line. The
 review service, its socket operations and `beacon act` are unchanged; the slices below remove them. The work loop
 can no longer propose through MCP, and slice 4 removes it. Contract fixtures do not change: the session read
 entries in `signal-calls.json` and `playbook-slot-bytes.json` stay until slice 10 and are no longer checked by
 Beacon code.
 
-Tests: initialize carries only Beacon's instructions, online and in the local fallback; catalogs drop the hidden tools
+Tests: initialize carries Signal's instructions unchanged online (DEC-147), and Beacon's fallback only without them; catalogs drop the hidden tools
 on first and continuation pages and in batches; a hidden call, or a batch containing one, is refused without a Signal
 request; Signal's prompts pass through unchanged; hostile instructions and tool names from Signal reach neither the
 app nor the socket. `TestE2E`'s last case checks the same against the disposable Signal, online, then offline after

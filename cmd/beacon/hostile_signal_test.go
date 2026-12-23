@@ -77,8 +77,8 @@ func TestHostileSignalMCPHasNoSocketAuthority(t *testing.T) {
 	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Fixture Client"}}}`)
 	reply, err := approval.ParseObject([]byte(c.receive(t)))
 	must(t, err)
-	if reply["result"].(approval.Object)["instructions"] != mcpInstructions {
-		t.Fatal("initialize did not replace Signal's instructions with Beacon's")
+	if reply["result"].(approval.Object)["instructions"] != text {
+		t.Fatal("initialize did not pass Signal's instructions through unchanged")
 	}
 	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	reply, err = approval.ParseObject([]byte(c.receive(t)))

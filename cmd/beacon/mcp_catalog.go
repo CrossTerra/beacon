@@ -7,21 +7,11 @@ import (
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
-// mcpInstructions replaces Signal's server instructions. Beacon only records and reads: the text names no tool
-// for asking the person, approving, acting, delegating, merging or changing rules.
-const mcpInstructions = `Signal records attention and work from the person's accounts and agents. This connection reads and records; it never acts on the world.
-
-For "what needs me?", call get_attention until more is false, with text:true if you will work the rows now. A reply with incomplete set moves no mark and repeats: stop and report what you couldn't read. Read single rows with get_event or get_thread_context. Cite thread, event and time. Partial or denied reads aren't all-clears.
-
-For "what shipped?", search shared threads: group:"event", q:"event:github.merged", query on event.occurred_at with operator "after". In q, after: checks the thread's last activity in every group.
-
-Context: get_story (an item's threads and timeline in one read), get_thread_context, get_event, get_state, get_journal, get_queue (text:false); resume read_log from your cursor. Status: get_system_status.
-
-Preferences: get_instructions (the person's standing instructions).
-
-Record: record_act once per native ID, after the act. Check shared-thread claims first. Threads, claims and handoffs: record_event. A refused write says why. File list_unfiled subjects. list_people (curators: list_identities). set_triage, get_project/set_project, get_person_note/set_person_note: expected versions, stable keys.
-
-Seals: check get_seal_policy and keep restricted content in its audience.`
+// Signal's server instructions pass through unchanged (DEC-147). Beacon supplies text only when Signal sends none.
+const (
+	mcpFallbackInstructions    = "Signal sent no instructions. This connection reads and records through Signal's tools."
+	mcpUnavailableInstructions = "Signal is unavailable. No Signal tools are listed until it is reachable."
+)
 
 // mcpHiddenTool reports Signal tools this connection does not offer: asking the person, the shared playbook and
 // its history, and runner views. Beacon removes them from every catalog and refuses calls to them.
@@ -110,7 +100,7 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 		result["protocolVersion"] = version
 		result["serverInfo"] = map[string]any{"name": "Beacon", "version": "1"}
 		result["capabilities"] = map[string]any{"tools": map[string]any{}}
-		result["instructions"] = "Signal is unavailable. No Signal tools are listed until it is reachable.\n\n" + mcpInstructions
+		result["instructions"] = mcpUnavailableInstructions
 	} else if d.firstPage {
 		result["tools"] = []any{}
 	} else {
@@ -121,7 +111,7 @@ func localMCPDiscovery(request mcpRequest, failure mcpFailure) map[string]any {
 }
 
 // Sanitize every forwarded catalog and reject mixed replies, independently of
-// request IDs and methods. Only a matched initialize reply gets Beacon's instructions.
+// request IDs and methods. Only a matched initialize reply without instructions gets the fallback.
 func decorateMCP(answer any, byID map[any]mcpDecoration) {
 	if batch, ok := answer.([]any); ok {
 		for _, item := range batch {
@@ -151,8 +141,8 @@ func decorateMCP(answer any, byID map[any]mcpDecoration) {
 	if _, method := m["method"]; !ok || method {
 		return
 	}
-	if decoration.initialize {
-		result["instructions"] = mcpInstructions
+	if text, ok := result["instructions"].(string); decoration.initialize && (!ok || text == "") {
+		result["instructions"] = mcpFallbackInstructions
 	}
 }
 
