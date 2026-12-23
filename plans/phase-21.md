@@ -259,8 +259,9 @@ still consent, not proof of who can read the data.
 `beacon serve` takes the instance lock, starts the reaper, sweeps the previous session, supervises one fixed job,
 the collector (paired, or the configured legacy collector), and serves the web page (DEC-141). It binds only the web
 page's loopback listeners and a socket with `open` and `sign-out`. `beacon logs --service` reads its log. The
-installer keeps `--origin`, Tailscale Serve and passkey registration, drops `--reissue-code` with the approval-app
-key, and checks readiness with `beacon status --service`.
+installer keeps `--origin`, Tailscale Serve, passkey registration and `--reissue-code` (a new passkey setup code
+when the first one expired or was used and no passkey is enrolled), and checks readiness with
+`beacon status --service`.
 
 ### Journal entries of removed types (slices 4 to 7)
 
@@ -484,7 +485,8 @@ the unattended vault) moved to `docs/rules.md` and `docs/configuration.md`; `doc
 `docs/architecture.md`, `docs/trust-model.md`, `docs/protocol.md`, `plans/signal-pairing.md`.
 
 Tests: the service starts on a state directory with every retired file present and reads none of them; an enrolled
-passkey and live browser sessions carry over; a new enrollment without PRF succeeds; pairing fixtures request and
+passkey and live browser sessions carry over; a new enrollment without PRF succeeds; `--reissue-code` still issues
+a passkey setup code on an install with none enrolled and refuses an enrolled one; pairing fixtures request and
 store one role; an upgrade from a three-role pairing keeps the collector key and seal; the egress list has no
 provider-write hosts.
 
