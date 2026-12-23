@@ -278,9 +278,7 @@ func TestMCPForwarding(t *testing.T) {
 	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"},{"name":" Get_Playbook "},{"name":"get_runners"},{"name":"beacon_act_propose"}]}}`
 	const merged = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state","annotations":{"readOnlyHint":true,"destructiveHint":false}}],"nextCursor":"next"}}`
 	const moreMerged = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log","annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"beacon_act_propose","annotations":{"readOnlyHint":false,"destructiveHint":true}}]}}`
-	instruction, err := json.Marshal(mcpInstructions)
-	must(t, err)
-	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
+	updatedInit := initialized // Signal's instructions pass through unchanged
 	const call = `{"jsonrpc":"2.0","method":"tools/call","id":2}`
 	const toolError = `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"sample tool error"}]}}`
 	const notification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`

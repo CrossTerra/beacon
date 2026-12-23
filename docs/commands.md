@@ -28,9 +28,9 @@ again on the next request. Missing or conflicting bindings, a mismatched identit
 until the process is restarted. If Beacon reports the assistant is not connected, run `beacon setup --pair`,
 then restart the MCP server in the app.
 
-Beacon replaces Signal's server instructions in `initialize` with its own short text: how to find what needs the
-person and cite it, which reads give context, where to read the person's preferences (`get_instructions`), how to
-record acts, claims and handoffs, and to keep sealed content in its audience. It says nothing about asking the person, approvals, acting on accounts, delegating, merging or rules.
+Signal's server instructions in `initialize` reach the app unchanged, and Beacon adds nothing to them (DEC-147).
+Only when Signal sends none (no text, or an empty one) does Beacon supply a one-line fallback that names no tool.
+Signal's text may no longer name the tools Beacon hides; Beacon still hides and refuses them.
 
 Beacon removes these Signal tools from every returned catalog, including continuation pages and batched replies, and
 refuses calls to them without contacting Signal: `ask_question`, `get_answer`, `withdraw_question`, `get_playbook`,
@@ -50,7 +50,7 @@ potentially destructive, so clients that auto-run reads can still ask before wri
 idempotence and open-world hints. Prompts and other messages pass through unchanged.
 
 If Signal is unreachable or refuses, a single `initialize` or first-page `tools/list` request gets a local-only reply
-with Beacon's instructions and no tools. This is not a successful Signal connection for `beacon connect`. Signal tool
+saying Signal is unavailable, with no tools. This is not a successful Signal connection for `beacon connect`. Signal tool
 calls and continuation pages still report failures. Refresh discovery or restart the MCP server to see the Signal
 tools after recovery.
 
