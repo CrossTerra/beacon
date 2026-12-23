@@ -11,7 +11,7 @@ import (
 
 func TestActCommandCheckUsesTheServiceRules(t *testing.T) {
 	var store *commandgate.Store
-	dir, _, _ := mcpActFixture(t, actsocket.Options{CheckCommand: func(c approval.Command) (string, error) {
+	dir, _, _ := actFixture(t, actsocket.Options{CheckCommand: func(c approval.Command) (string, error) {
 		return store.Check(c)
 	}})
 	store = commandgate.NewStore(dir, nil)
@@ -41,14 +41,10 @@ func TestActCommandCheckUsesTheServiceRules(t *testing.T) {
 	}
 }
 
-func TestMCPRefusesCommandPermitsAndPassesTheDeclineNote(t *testing.T) {
-	dir, j, origin := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.CommandPermit}})
+func TestActPassesTheDeclineNote(t *testing.T) {
+	dir, j, origin := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.CommandPermit}})
 	params := approval.Object{"program": "gh", "subcommand": []any{"pr", "merge"}, "arguments": []any{"12"}, "options": []any{},
 		"as_written": "gh pr merge 12", "cwd": "/work/repo"}
-	refused := callMCPAction(t.Context(), dir, mcpActPropose, "fixture", approval.Object{"type": "command.permit", "params": params, "reason": "r"})
-	if refused["error"] != "invalid" {
-		t.Fatalf("MCP proposed a permit: %v", refused)
-	}
 	p, err := j.Add(approval.Request{Type: approval.CommandPermit, Agent: "opencode-build", Reason: "held", Params: params}, approval.PeerLabel{}, signalSetupTime)
 	must(t, err)
 	must(t, j.Decline(p.ID, "Merges go through Beacon.", signalSetupTime))
@@ -61,7 +57,7 @@ func TestMCPRefusesCommandPermitsAndPassesTheDeclineNote(t *testing.T) {
 		t.Fatalf("wait entry %v", entry)
 	}
 	// A note on anything but a declined answer is dropped.
-	if out := projectMCPActionStatus("apr_x", approval.Object{"id": "apr_x", "status": "pending", "version": int64(1), "note": "x"}, origin); out["note"] != nil {
+	if out := projectActionStatus("apr_x", approval.Object{"id": "apr_x", "status": "pending", "version": int64(1), "note": "x"}, origin); out["note"] != nil {
 		t.Fatalf("pending note passed: %v", out)
 	}
 }

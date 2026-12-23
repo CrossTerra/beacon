@@ -1,6 +1,6 @@
 # Phase 16 — Start with what matters, and follow many proposals at once
 
-**Status:** proposed · **Depends on:** 13 · Decisions DEC-97 to DEC-99
+**Status:** superseded. DEC-97 to DEC-99 were built into `start_session` and `beacon_action_status`; [phase 21](phase-21.md) slice 0 (DEC-140) removed both from `beacon mcp`. · **Depends on:** 13 · Decisions DEC-97 to DEC-99
 
 ## Goal
 

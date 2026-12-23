@@ -21,8 +21,8 @@ and fixture configs can still be edited and checked as described below.
    titles, state, references, identities and ask in addition to explicitly listed fields. For a personal
    subject, confirm the intended Signal restriction, sealing level and plain envelope. Do not use `hold` as a
    trial step: held items stay on the Mac in the full-item queue and are not sent until Phase 5 adds a way to
-   release them. Use `hold` only for items you mean to keep local for now. `beacon status`, **Needs you** and
-   the assistant's `now.beacon.held` count them by source and reason.
+   release them. Use `hold` only for items you mean to keep local for now. `beacon status` and **Needs you** count
+   them by source and reason.
 3. Use the [fixture config](configuration.md#fixture-source) in a private test directory, mode `dry-run`, with
    synthetic matches and near misses, a sample missing a field and one that matches an earlier rule. Run
    `beacon rules check --config PATH`, `beacon run --config PATH --once --dry-run` and

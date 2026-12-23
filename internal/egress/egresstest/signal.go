@@ -166,27 +166,6 @@ func SignalRoutes(t testing.TB) map[string]bool {
 	return routes
 }
 
-// SignalSessionTools returns the fixed calls made by start_session. Render
-// the one reply-derived selector with the handle supplied by the fake.
-func SignalSessionTools(t testing.TB, handle string) map[string]map[string]any {
-	t.Helper()
-	tools := map[string]map[string]any{}
-	for _, call := range signalInventory(t).Calls {
-		for _, tool := range call.StartSession {
-			if _, dup := tools[tool.Name]; dup || call.Path != "/mcp" || tool.Name == "" || tool.Arguments == nil {
-				t.Fatal("invalid start_session inventory")
-			}
-			for key, value := range tool.Arguments {
-				if text, ok := value.(string); ok {
-					tool.Arguments[key] = strings.ReplaceAll(text, "{handle}", handle)
-				}
-			}
-			tools[tool.Name] = tool.Arguments
-		}
-	}
-	return tools
-}
-
 // SignalHandler puts the same inventory check as Recorder on a Signal fake
 // whose client owns its transport. Only fixture metadata (not headers, body
 // values or URLs with selectors) can appear in a failure.

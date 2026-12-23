@@ -81,8 +81,7 @@ executed means the person allowed the gate to run that one command in the sessio
   the gate proposes it again. An approved permit that had not started expires at restart as other approvals do,
   and the gate proposes it again too.
 - Permits are local only: Beacon never sends their records to Signal, and `signal_record_actions` cannot opt them
-  in. They are left out of `beacon act types` and `beacon_act_types`, and `beacon_act_propose` refuses the type:
-  only the gate proposes permits.
+  in. They are left out of `beacon act types`: only the gate proposes permits.
 
 ## Install
 

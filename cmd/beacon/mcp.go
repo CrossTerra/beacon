@@ -57,14 +57,6 @@ func mcpCapabilityFailure(name string) mcpFailure {
 	return mcpFailure{reason: approval.SignalCapabilityMissing, capability: name}
 }
 
-// Only transport authentication and an explicit mismatch from assistant
-// verification establish a pairing failure. Tool errors never do, even when
-// their JSON carries an HTTP status.
-func (failure mcpFailure) evictsPlaybook() bool {
-	return failure.reason == mcpIdentityMismatch ||
-		failure.reason == mcpUnauthorized && failure.status == http.StatusUnauthorized
-}
-
 func mcpHTTPFailure(status int) mcpFailure {
 	reason := mcpResponseError
 	switch {
@@ -100,23 +92,23 @@ func (a *app) cmdMCP(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) mcpCredential(ctx context.Context, state string) (playbookBinding, keychain.Secret, mcpFailure) {
+func (a *app) mcpCredential(ctx context.Context, state string) (mcpBinding, keychain.Secret, mcpFailure) {
 	dir, err := localstate.Dir(state, false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+			return mcpBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 		}
-		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
+		return mcpBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
 	settings, err := actionexec.LoadSettings(dir)
 	if err != nil {
-		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
+		return mcpBinding{}, keychain.Secret{}, mcpFailure{reason: mcpConflict}
 	}
 	s := settings.Signal
 	if s == nil || s.Paired() && s.AssistantActor() == "" {
-		return playbookBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
+		return mcpBinding{}, keychain.Secret{}, mcpFailure{reason: mcpNotPaired}
 	}
-	binding := playbookBinding{s.Origin, s.Person, s.AssistantActor()}
+	binding := mcpBinding{s.Origin, s.Person, s.AssistantActor()}
 	if name := binding.capabilities(dir).MissingFor("assistant_proxy"); name != "" {
 		return binding, keychain.Secret{}, mcpCapabilityFailure(name)
 	}
@@ -168,35 +160,43 @@ func mcpReadAssistant(ctx context.Context, read func() (string, keychain.Secret,
 	}
 }
 
+type mcpBinding struct{ Origin, Person, Assistant string }
+
+func (b mcpBinding) capabilities(state string) approval.SignalCapabilities {
+	if b.Origin != "" && b.Person != "" {
+		if dir, err := localstate.Dir(state, false); err == nil {
+			if peer, err := approval.LoadSignalPeer(dir, b.Origin, b.Person); err == nil && peer != nil {
+				return peer.SignalCapabilities
+			}
+		}
+	}
+	return approval.SignalCapabilities{}
+}
+
 type mcpForwarder struct {
 	client   *http.Client
 	endpoint string
 	key      keychain.Secret
 	out, err io.Writer
 
-	ctx          context.Context // canceled on 401 as well as process shutdown
-	local        context.Context // canceled only on process shutdown
-	state        string
-	binding      playbookBinding // only the serial stdio reader sets this
-	cancel       context.CancelFunc
-	refused      chan struct{}
-	refusal      mcpFailure // published by closing refused; immutable afterward
-	once         sync.Once
-	outMu        sync.Mutex
-	errMu        sync.Mutex
-	protoMu      sync.RWMutex
-	version      string
-	signalStatus signalObservation // guarded by protoMu; server assertions, not local facts
-	socket       sessionSocket     // fixture seam for session scope and runs; nil uses the action socket
-	// Only the serial stdio reader sets these; workers receive a snapshot with each request.
-	clientName, agent string
+	ctx     context.Context // canceled on 401 as well as process shutdown
+	state   string
+	binding mcpBinding // only the serial stdio reader sets this
+	cancel  context.CancelFunc
+	refused chan struct{}
+	refusal mcpFailure // published by closing refused; immutable afterward
+	once    sync.Once
+	outMu   sync.Mutex
+	errMu   sync.Mutex
+	protoMu sync.RWMutex
+	version string
 }
 
 func (a *app) serveMCP(ctx context.Context, state string) {
 	httpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f := mcpForwarder{out: a.stdout, err: a.stderr,
-		ctx: httpCtx, cancel: cancel, refused: make(chan struct{}), local: ctx, state: state, socket: a.sessionSocket}
+		ctx: httpCtx, cancel: cancel, refused: make(chan struct{}), state: state}
 	defer func() {
 		if f.client != nil {
 			f.client.CloseIdleConnections()
@@ -214,11 +214,9 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			defer workers.Done()
 			for request := range jobs {
 				if ctx.Err() != nil {
-					request.session.scope.stop()
 					return
 				}
 				f.handle(request)
-				request.session.scope.stop() // a no-op unless the call was answered without it
 			}
 		}()
 	}
@@ -238,81 +236,37 @@ func (a *app) serveMCP(ctx context.Context, state string) {
 			if !ok {
 				continue
 			}
-			for _, d := range request.decorate {
-				if d.initialize {
-					request.start = f.personalSession()
-					break // only one lookup even for a batch of initialize requests
-				}
-			}
 			// Signal admission is serial: no worker forwards a request until both identity
 			// reads pass. A temporary failure is answered before the next request tries again.
-			if request.session.call {
-				request.session.deadline = time.Now().Add(sessionTimeout)
-				if request.session.status {
-					params := request.local["params"].(map[string]any)
-					if args, err := mcpLocalArgs(request.body, params); err == nil && len(args) == 0 {
-						request.session.statusDir = f.personalSessionDir(f.local)
-					}
-					request.session.call = request.session.statusDir != "" // no cold verification for refused local calls
-				}
-				if request.session.start && sessionStartValid(request) {
-					request.session.scope = f.startSessionScope(request.session.deadline)
-				}
-			}
-			var failure mcpFailure
-			if (request.local == nil || request.session.call) && f.client == nil && !f.isRefused() {
-				failure = a.connectMCP(&f, state, request.session.call)
+			if f.client == nil && !f.isRefused() {
+				failure := a.connectMCP(&f, state)
 				switch failure.reason {
 				case mcpNotPaired, mcpIdentityMismatch, mcpUnauthorized, mcpConflict:
 					f.refuse(failure)
 				}
 				if ctx.Err() != nil {
-					request.session.scope.stop()
 					return
 				}
 				switch failure.reason {
 				case mcpUnreachable, mcpResponseError:
-					if !request.session.call {
-						f.failed(request, failure, mcpRetry, nil)
-						continue
-					}
+					f.failed(request, failure, mcpRetry, nil)
+					continue
 				case approval.SignalCapabilityMissing:
-					if !request.session.call {
-						f.failed(request, failure, "Signal assistant connection unavailable.", nil)
-						continue
-					}
-				}
-			}
-			if request.session.call {
-				request.session.playbook.binding = f.binding
-				request.session.playbook.offline = failure.reason == mcpUnreachable
-				request.session.playbook.refused = f.isRefused
-				request.session.signalFailure = failure
-				if f.isRefused() {
-					request.session.signalFailure = f.refusal
-				} else if f.client != nil {
-					request.session.signal = f.sessionSignalReply
-					request.session.playbook.read = f.sessionSignalReply
+					f.failed(request, failure, "Signal assistant connection unavailable.", nil)
+					continue
 				}
 			}
 			select {
 			case jobs <- request:
 			case <-ctx.Done():
-				request.session.scope.stop()
 				return
 			}
 		}
 	}
 }
 
-func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure {
-	ctx := f.ctx
-	if session {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, sessionTimeout/2)
-		defer cancel()
-	}
-	binding, key, failure := a.mcpCredential(ctx, state)
+func (a *app) connectMCP(f *mcpForwarder, state string) mcpFailure {
+	binding, key, failure := a.mcpCredential(f.ctx, state)
 	f.binding = binding
 	if failure.reason != "" {
 		key.Clear()
@@ -331,7 +285,7 @@ func (a *app) connectMCP(f *mcpForwarder, state string, session bool) mcpFailure
 	f.client = &http.Client{Transport: egress.Guard(hosts, transport(hosts)), Timeout: mcpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	f.endpoint = binding.Origin + actionexec.SignalMCPPath
-	f.outMu.Lock() // a local tool can reply while Signal verification completes
+	f.outMu.Lock() // a refusal can be written while Signal verification completes
 	f.key = key
 	f.outMu.Unlock()
 	return mcpFailure{}
@@ -402,20 +356,8 @@ func (f *mcpForwarder) refuse(failure mcpFailure) {
 		f.refusal = failure
 		close(f.refused)
 		f.cancel()
-		if failure.evictsPlaybook() {
-			f.evictPlaybook()
-		}
 		f.note(mcpPairAgain)
 	})
-}
-
-func (f *mcpForwarder) evictPlaybook() {
-	if !f.binding.valid() {
-		return
-	}
-	if dir, err := localstate.Dir(f.state, false); err == nil {
-		playbookReader{dir: dir, binding: f.binding}.evict()
-	}
 }
 
 func (f *mcpForwarder) isRefused() bool {
@@ -480,12 +422,7 @@ type mcpRequest struct {
 	body     []byte
 	ids      []any
 	batch    bool
-	local    map[string]any
-	session  sessionRequest
-	agent    string
-	start    bool
 	decorate map[any]mcpDecoration
-	ask      any // the JSON-RPC ID of a single ask_question call, to report the question it creates
 }
 
 func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
@@ -516,61 +453,40 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 			f.rpcError(nil, -32600, "Invalid Request", mcpFailure{reason: mcpInvalidRequest}, nil)
 			return mcpRequest{}, false
 		}
-		var family string
 		if m["method"] == "tools/call" {
 			params, _ := m["params"].(map[string]any)
 			name, _ := params["name"].(string)
 			args, _ := params["arguments"].(map[string]any)
-			if normalizeMCPTool(name) == "ask_question" && !batch {
-				request.ask = mcpID(m["id"])
+			message := ""
+			switch {
+			case mcpHiddenTool(name):
+				message = mcpHiddenToolMessage
+			case name == "record_event" && mcpPlaybookWrite(args):
+				message = mcpPlaybookRefused
 			}
-			if name == "record_event" && mcpPlaybookWrite(args) {
-				f.rpcError(m["id"], -32602, "Shared playbook confirmations, declines, passkey withdrawals, restores and owner changes require Beacon browser review.", mcpFailure{reason: mcpInvalidRequest}, nil)
-				return mcpRequest{}, false
-			}
-			family = mcpLocalToolFamily(name)
-		} else if isMCPStartPrompt(m) {
-			family = "session"
-		}
-		if family != "" {
-			if batch {
-				label := family + " tools"
-				if family == "session" {
-					label += " and prompts"
+			if message != "" {
+				// A batch is refused whole: none of it reaches Signal. A notification gets no reply.
+				id, present := m["id"]
+				if batch {
+					id, present = nil, true
 				}
-				f.rpcError(nil, -32600, "Beacon "+label+" require a single MCP request", mcpFailure{reason: mcpInvalidRequest}, nil)
+				if present {
+					f.rpcError(id, -32602, message, mcpFailure{reason: mcpToolUnavailable}, nil)
+				}
 				return mcpRequest{}, false
-			}
-			request.local = m
-			request.agent = f.agent
-			if request.agent == "" {
-				request.agent = mcpDefaultAgent
-			}
-			if family == "session" {
-				request.session.client = f.clientName
-				// Local notifications and malformed envelopes are dropped or refused
-				// by handleLocalTool; they must not start cold Signal verification.
-				request.session.call = !isMCPStartPrompt(m) && mcpRPCObject(m) && mcpID(m["id"]) != nil
-				params, _ := m["params"].(map[string]any)
-				name, _ := params["name"].(string)
-				request.session.status = normalizeMCPTool(name) == mcpGetSystemStatus
-				request.session.start = request.session.call && normalizeMCPTool(name) == mcpStartSession
 			}
 		}
 		if method, ok := m["method"]; ok && m["id"] != nil {
 			request.ids = append(request.ids, m["id"])
 			id := mcpID(m["id"])
-			if id != nil && (method == "initialize" || method == "tools/list" || method == "prompts/list") {
+			if id != nil && (method == "initialize" || method == "tools/list") {
 				if request.decorate == nil {
 					request.decorate = make(map[any]mcpDecoration)
 				}
 				params, _ := m["params"].(map[string]any)
 				cursor, _ := params["cursor"].(string)
 				protocol, _ := params["protocolVersion"].(string)
-				if method == "initialize" && !batch && protocol != "" && f.agent == "" && mcpRPCObject(m) {
-					f.clientName, f.agent = mcpInitializeClient(params)
-				}
-				request.decorate[id] = mcpDecoration{initialize: method == "initialize", prompts: method == "prompts/list", firstPage: cursor == "", protocol: protocol}
+				request.decorate[id] = mcpDecoration{initialize: method == "initialize", firstPage: cursor == "", protocol: protocol}
 			}
 		}
 	}
@@ -578,14 +494,6 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 }
 
 func (f *mcpForwarder) handle(request mcpRequest) {
-	if request.local != nil {
-		if isMCPStartPrompt(request.local) {
-			f.handleMCPStartPrompt(request.local)
-		} else {
-			f.handleLocalTool(request)
-		}
-		return
-	}
 	if f.isRefused() {
 		f.failed(request, mcpFailure{}, mcpPairAgain, nil)
 		return
@@ -661,15 +569,9 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 				continue
 			}
 		}
-		decorateMCP(answer, request.decorate, request.start)
-		f.learnSignalInitialize(answer, request.decorate)
+		decorateMCP(answer, request.decorate)
 		f.learn(answer)
 		f.emit(answer)
-		if m, ok := answer.(map[string]any); ok && request.ask != nil && mcpID(m["id"]) == request.ask {
-			if id := askedQuestionID(m["result"]); id != "" {
-				go f.reportQuestion(id)
-			}
-		}
 	}
 	if missing := mcpMissingIDs(ids, answers); len(missing) > 0 {
 		request.ids = missing
@@ -677,8 +579,8 @@ func (f *mcpForwarder) forward(request mcpRequest) {
 	}
 }
 
-// Both app forwarding and Beacon's fixed session reads use the same verified
-// client, egress guard, assistant authorization, protocol header and 401 latch.
+// Every forwarded request uses the verified client, egress guard, assistant
+// authorization, protocol header and 401 latch.
 func (f *mcpForwarder) signalPost(ctx context.Context, body []byte) (*http.Response, error) {
 	if name := f.binding.capabilities(f.state).MissingFor("assistant_proxy"); name != "" {
 		return nil, approval.MissingCapability(name)

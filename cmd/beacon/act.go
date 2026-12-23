@@ -109,7 +109,7 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 		if len(args) != 2 {
 			return usage()
 		}
-		// The same status read as beacon_action_status, with its ownership checks.
+		// The socket's status read, with its ownership checks.
 		request = approval.Object{"op": "action-status", "id": args[1]}
 	case "withdraw":
 		if len(args) != 2 {
@@ -147,9 +147,9 @@ func (a *app) cmdAct(ctx context.Context, args []string) error {
 			return exitError{1}
 		}
 		if _, refused := fields["error"].(string); refused {
-			return a.printAct(mcpActionRefusal(fields))
+			return a.printAct(actionRefusal(fields))
 		}
-		return a.printAct(projectMCPActionStatus(args[1], fields, origin))
+		return a.printAct(projectActionStatus(args[1], fields, origin))
 	}
 	var answer struct{ Error string }
 	if json.Unmarshal(reply, &answer) != nil || answer.Error != "" {
@@ -243,7 +243,7 @@ func parseActWaitTarget(arg string) (actWaitTarget, bool) {
 }
 
 // actWait repeats the bounded multi-proposal status wait (DEC-99) until its condition is met or the deadline
-// passes. Each entry is what beacon_action_status returns for that ID to this caller. Every request is cut
+// passes. Each entry is what `beacon act get` returns for that ID to this caller. Every request is cut
 // off at the deadline. Expiry is checked before any reply is read: a late reply, even a complete one, is
 // discarded and the last on-time snapshot is reported as a timeout. A refused request, such as busy, or a
 // lost socket, such as during a service restart, exits 1 without retrying.
@@ -288,9 +288,9 @@ func (a *app) actWait(ctx context.Context, dir string, origin approval.Origin, t
 			return exitError{1}
 		}
 		if _, refused := answer["error"].(string); refused {
-			return a.printAct(mcpActionRefusal(answer))
+			return a.printAct(actionRefusal(answer))
 		}
-		projected := projectMCPActionStatuses(ids, answer, origin)
+		projected := projectActionStatuses(ids, answer, origin)
 		list, ok := projected["proposals"].([]approval.Object)
 		if !ok {
 			return a.printAct(projected)
@@ -327,7 +327,7 @@ func (a *app) finishActWait(ids []string, list []approval.Object, untilEnded, me
 	if list == nil {
 		list = make([]approval.Object, len(ids))
 		for i, id := range ids {
-			list[i] = mcpActionUnconfirmed(mcpActionStatus)
+			list[i] = actionUnconfirmed()
 			list[i]["proposal_id"], list[i]["ended"] = id, false
 		}
 	}

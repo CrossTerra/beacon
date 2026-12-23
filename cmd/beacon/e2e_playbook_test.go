@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/approvalserve"
 	"github.com/CrossTerra/beacon/internal/keychain"
@@ -147,7 +148,7 @@ func confirmE2EPlaybook(t *testing.T, ctx context.Context, env e2eContract, stat
 	if updated.Base == env.ownerBase || !slices.Equal(updated.Owners, want) {
 		t.Fatal("Signal did not report the confirmed owner list")
 	}
-	return restore.Current + 1 // The last start_session case checks the restored release live and from cache.
+	return restore.Current + 1 // the release the restore published
 }
 
 type e2eReviewBrowser struct {
@@ -206,8 +207,12 @@ func startE2EReview(t *testing.T, ctx context.Context, state string) e2eReviewBr
 		}
 	})
 	untilFixture(t, "fixture review service's owner inbox", func() bool {
-		_, ready := callMCPPlaybook(ctx, state, mcpReleaseFYIs, nil)["count"]
-		return ready
+		b, err := actsocket.Call(ctx, state, approval.Object{"op": "playbook-inbox"}, 0)
+		if err != nil {
+			return false
+		}
+		reply, err := approval.ParseObject(b)
+		return err == nil && reply["error"] == nil && reply["review_origin"] == origin.URL()
 	})
 	jar, err := cookiejar.New(nil)
 	must(t, err)

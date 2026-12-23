@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -305,13 +304,13 @@ func TestCollectorFixtureIdentityAndLeaseAcrossRuns(t *testing.T) {
 	}
 }
 
-func TestFixturePairingWarmsSessionCache(t *testing.T) {
+func TestFixtureAssistantConnectionOnlineThenOffline(t *testing.T) {
 	const question = "evt_01m0000000e008000000000001"
 	f := signalPairingFixture(t, false, false)
 	s := egresstest.NewSignalServer(t, f.signalBearers(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /mcp":
-			sessionWriteReply(w, "beacon-start-get_playbook", sessionFixtureReply("get_playbook"), false)
+			fixtureMCPReply(t, w, r)
 		case "GET /api/questions":
 			fmt.Fprintf(w, `{"questions":[{"id":%q,"type":"question.asked","to":[%q],"created_at":"2026-12-02T11:00:00Z","metadata":{"questions":[{"header":"Output","question":"Which output?"}]}}]}`, question, checkPerson)
 		case "POST /api/questions/" + question:
@@ -353,8 +352,7 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 		deliverE2ERecords(t, ctx, e, state, key)
 	})
 	ctx := checkedE2EContext(t, e.origin, checker)
-	live := readE2ESessionPlaybook(t, ctx, state)
-	assertSessionProvenance(t, live, "signal", fixtureOrgManifest)
+	checkE2EAssistantConnection(t, ctx, state, true)
 	// Only the fixture harness closes the server, and only after the marker.
 	done := make(chan struct{})
 	go func() {
@@ -375,9 +373,31 @@ func TestFixturePairingWarmsSessionCache(t *testing.T) {
 	}()
 	t.Cleanup(func() { <-done })
 	e.stopSignal(t)
-	live["source"], live["stale"] = "cache", true
-	if got := readE2ESessionPlaybook(t, ctx, state); !reflect.DeepEqual(got, live) {
-		t.Fatal("a fresh MCP connection did not read the warmed cache")
+	checkE2EAssistantConnection(t, ctx, state, false)
+}
+
+// fixtureMCPReply answers initialize and tools/list as Signal would, with instructions and tools Beacon must
+// replace or hide. Any other request fails the test.
+func fixtureMCPReply(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	var req struct {
+		ID     json.RawMessage
+		Method string
+	}
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
+		t.Error("unreadable MCP request")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch req.Method {
+	case "initialize":
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"Signal","version":"fixture"},"instructions":"Use ask_question and get_playbook."}}`, req.ID)
+	case "tools/list":
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_event"},{"name":"ask_question"},{"name":"get_playbook"},{"name":"record_event"}]}}`, req.ID)
+	default:
+		t.Errorf("unexpected MCP method %q", req.Method)
+		w.WriteHeader(http.StatusBadRequest)
 	}
 }
 
@@ -439,10 +459,6 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 	initial := manifest(2, e.fyi, []any{})
 	published := manifest(3, batchRelease, publishedItems)
 	restored := manifest(4, restoredRelease, []any{priorRef})
-	restoredSession := sessionJSON(approval.Object{
-		"release": restored["release"], "manifest_sha256": restored["manifest_sha256"],
-		"cores": []any{}, "rules": []approval.Object{{"scope": scope, "text": priorItem["text"]}}, "documents": []any{},
-	})
 	owners := []string{e.person, e.ownerToAdd}
 	slices.Sort(owners)
 	claimKinds := []string{"instruction.set", "playbook.restored", "org.owners.set"}
@@ -499,11 +515,11 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 			return
 		case r.Method == http.MethodPost && path == "/mcp":
 			if delivered.Load() != 2 {
-				t.Error("start_session reached the fixture before app-record delivery finished")
+				t.Error("the assistant connection reached the fixture before app-record delivery finished")
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			sessionWriteReply(w, "beacon-start-get_playbook", restoredSession, false)
+			fixtureMCPReply(t, w, r)
 			return
 		case drafts[r.URL.Query().Get("proposal")] != nil:
 			reply = drafts[r.URL.Query().Get("proposal")]
@@ -572,14 +588,13 @@ func TestFixturePlaybookConfirmations(t *testing.T) {
 		return
 	}
 	// The subtest stops the review service before the explicit record drain.
-	// TestFixturePairingWarmsSessionCache separately checks shutdown and a fresh offline MCP session.
+	// TestFixtureAssistantConnectionOnlineThenOffline separately checks shutdown and a fresh offline MCP session.
 	ctx := checkedE2EContext(t, e.origin, checker)
 	deliverE2ERecords(t, ctx, e, state, key)
-	live := readE2ESessionPlaybook(t, ctx, state)
-	assertSessionProvenance(t, live, "signal", restored["manifest_sha256"].(string))
-	if live["release"] != release || live["core"] != priorItem["text"] {
-		t.Fatal("start_session did not serve the expected restored release and text")
+	if release != restored["release"] {
+		t.Fatal("the restore did not publish the expected release")
 	}
+	checkE2EAssistantConnection(t, ctx, state, true)
 }
 
 func (e e2eContract) stopSignal(t *testing.T) {

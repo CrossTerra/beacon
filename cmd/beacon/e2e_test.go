@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -103,9 +102,8 @@ func runE2EContract(t *testing.T, env e2eContract) {
 		}
 	})
 
-	var release int64
 	run("playbook FYI and confirmations", func(t *testing.T) {
-		release = confirmE2EPlaybook(t, wireContext(t), env, state, appKey)
+		confirmE2EPlaybook(t, wireContext(t), env, state, appKey)
 	})
 
 	run("app-record delivery", func(t *testing.T) {
@@ -121,21 +119,14 @@ func runE2EContract(t *testing.T, env e2eContract) {
 	if t.Failed() {
 		return
 	}
-	t.Run("start_session online then offline cache", func(t *testing.T) {
+	t.Run("assistant connection online then offline", func(t *testing.T) {
 		if !allOnline {
-			t.Fatal("run all online cases before the offline cache check")
+			t.Fatal("run all online cases before the offline check")
 		}
 		ctx := wireContext(t)
-		live := readE2ESessionPlaybook(t, ctx, state)
-		if live["source"] != "signal" || live["stale"] != false || live["release"] != release || live["served_sha256"] == nil {
-			t.Fatal("start_session did not serve the restored release live")
-		}
+		checkE2EAssistantConnection(t, ctx, state, true)
 		env.stopSignal(t)
-		offline := readE2ESessionPlaybook(t, ctx, state) // New MCP connection; only the on-disk cache survives.
-		live["source"], live["stale"] = "cache", true
-		if !reflect.DeepEqual(offline, live) {
-			t.Fatal("offline start_session did not serve the same release and content with stale cache provenance")
-		}
+		checkE2EAssistantConnection(t, ctx, state, false)
 	})
 }
 
@@ -205,7 +196,7 @@ func pairE2E(t *testing.T, env e2eContract, state string) (keychain.Secret, *egr
 	must(t, registerE2EBearer(checker, "pairing_code", bearer))
 	ctx := checkedE2EContext(t, env.origin, checker)
 	// Exercise ExchangeSignalPairing and verification through the real CLI,
-	// so start_session later uses the actual committed pairing.
+	// so the assistant connection later uses the actual committed pairing.
 	seedCLIFixtureVault(t, state)
 	a, _, stderr := previewCLI()
 	a.euid = func() int { return 501 }
@@ -294,32 +285,43 @@ func deliverE2ERecords(t *testing.T, ctx context.Context, env e2eContract, state
 	}
 }
 
-func readE2ESessionPlaybook(t *testing.T, ctx context.Context, state string) approval.Object {
+const e2eInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Beacon end-to-end"}}}`
+
+// checkE2EAssistantConnection checks what an AI app sees through a fresh `beacon mcp`: Beacon's record-only
+// instructions in place of Signal's, no tool for asking the person or reading the playbook, and a refusal for
+// a hidden tool that never reaches Signal. With Signal stopped, the connection still initializes locally and
+// lists no tools.
+func checkE2EAssistantConnection(t *testing.T, ctx context.Context, state string, online bool) {
 	t.Helper()
 	c := startMCPTest(t, ctx, state)
-	c.send(t, sessionCall)
-	line := c.receive(t)
-	c.finish(t)
-	var reply struct {
-		ID     int
-		Result struct {
-			Content []struct{ Type, Text string }
-			IsError bool
+	c.send(t, e2eInitialize)
+	reply, err := approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	result, _ := reply["result"].(approval.Object)
+	meta, _ := result["_meta"].(approval.Object)
+	instructions, _ := result["instructions"].(string)
+	if _, local := meta[mcpSignalUnavailable]; local == online || !strings.HasSuffix(instructions, mcpInstructions) || online && instructions != mcpInstructions {
+		t.Fatalf("initialize (online %v) did not carry Beacon's instructions as expected: %v", online, result)
+	}
+	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	reply, err = approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	tools, ok := reply["result"].(approval.Object)["tools"].([]any)
+	if !ok || online == (len(tools) == 0) {
+		t.Fatalf("tools/list (online %v) listed %d tools", online, len(tools))
+	}
+	for _, raw := range tools {
+		if name, _ := raw.(approval.Object)["name"].(string); mcpHiddenTool(name) || strings.HasPrefix(name, "beacon_") {
+			t.Fatalf("tools/list offered %s", name)
 		}
 	}
-	must(t, json.Unmarshal([]byte(line), &reply))
-	if reply.ID != 2 || reply.Result.IsError || len(reply.Result.Content) != 1 || reply.Result.Content[0].Type != "text" {
-		t.Fatal("expected one successful start_session result")
+	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_playbook","arguments":{}}}`)
+	reply, err = approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	if detail, _ := reply["error"].(approval.Object); detail == nil || detail["data"].(approval.Object)["reason"] != mcpToolUnavailable {
+		t.Fatalf("a hidden tool was not refused: %v", reply)
 	}
-	obj, err := approval.ParseObject([]byte(reply.Result.Content[0].Text))
-	if err != nil {
-		t.Fatal("invalid start_session result")
-	}
-	playbook, ok := obj["playbook"].(approval.Object)
-	if !ok {
-		t.Fatal("missing start_session playbook")
-	}
-	return playbook
+	c.finish(t)
 }
 
 func runE2ECollector(t *testing.T, env e2eContract) bool {

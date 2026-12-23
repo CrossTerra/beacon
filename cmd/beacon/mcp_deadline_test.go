@@ -16,7 +16,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 )
 
-func TestMCPPromptListingUsesNormalDeadline(t *testing.T) {
+func TestMCPPromptListingIsForwardedUnchanged(t *testing.T) {
 	synctest.Run(func() {
 		var out, stderr bytes.Buffer
 		key, err := keychain.FromString(mcpTestKey)
@@ -31,7 +31,7 @@ func TestMCPPromptListingUsesNormalDeadline(t *testing.T) {
 				select {
 				case <-r.Context().Done():
 					return nil, r.Context().Err()
-				case <-time.After(sessionTimeout + time.Second):
+				case <-time.After(5 * time.Second): // slow, within the normal deadline
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
 						`{"jsonrpc":"2.0","id":1,"result":{"prompts":[{"name":"signal_prompt"}]}}`))}, nil
 				}
@@ -41,8 +41,8 @@ func TestMCPPromptListingUsesNormalDeadline(t *testing.T) {
 			t.Fatal("invalid fixture request")
 		}
 		f.forward(request)
-		if line := out.String(); !strings.Contains(line, `"name":"signal_prompt"`) || !strings.Contains(line, `"name":"start_signal"`) {
-			t.Fatalf("slow Signal prompt catalog was not merged: %s", line)
+		if line := out.String(); !strings.Contains(line, `"prompts":[{"name":"signal_prompt"}]`) {
+			t.Fatalf("slow Signal prompt catalog was not forwarded unchanged: %s", line)
 		}
 	})
 }
