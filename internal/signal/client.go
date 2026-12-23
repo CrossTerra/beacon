@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 // Outcome is how Signal answered a write, once retries are done.
@@ -79,7 +79,7 @@ type Client struct {
 	base             *url.URL
 	http             *http.Client
 	secret           keychain.Secret
-	CapabilityPolicy approval.CapabilityPolicy
+	CapabilityPolicy signalpeer.CapabilityPolicy
 
 	// Attempts is how many times one call tries before it gives up with ErrUnavailable.
 	Attempts int
@@ -263,13 +263,13 @@ func (c *Client) checkEventCapabilities(body []byte) error {
 		}
 		if len(b.Sealed) != 0 {
 			if name := caps.MissingFor("sealed_events"); name != "" {
-				return approval.MissingCapability(name)
+				return signalpeer.MissingCapability(name)
 			}
 		}
 	}
 	for _, feature := range features {
 		if name := caps.MissingFor(feature); name != "" {
-			return approval.MissingCapability(name)
+			return signalpeer.MissingCapability(name)
 		}
 	}
 	return nil
@@ -622,10 +622,10 @@ func (c *Client) LeaseRoutes() (probe, claims bool, err error) {
 	if !caps.Compatible() {
 		// The incompatible format rules out both routes. Report the preferred
 		// lease capability, not the first alternative in the contract.
-		return false, false, approval.MissingCapability("collector.leases")
+		return false, false, signalpeer.MissingCapability("collector.leases")
 	}
 	if missing := caps.MissingFor("send_lease"); missing != "" {
-		return false, false, approval.MissingCapability(missing)
+		return false, false, signalpeer.MissingCapability(missing)
 	}
 	if caps.Has("collector.leases") {
 		return true, false, nil

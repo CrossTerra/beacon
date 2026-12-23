@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 func TestPreparePairedRulesRollsForwardDespiteCleanupFailure(t *testing.T) {
@@ -29,7 +29,7 @@ func TestPreparePairedRulesRollsForwardDespiteCleanupFailure(t *testing.T) {
 			c := &config.Config{Path: filepath.Join(dir, signalConfig), Rules: signalRules, RulesSHA256: rulesDigest(approved)}
 			stage := c.RulesPath() + "." + c.RulesSHA256
 			for path, body := range map[string][]byte{c.RulesPath(): []byte("rules: []\n"), stage: approved} {
-				if err := approval.WritePrivate(path, body); err != nil {
+				if err := statefile.WritePrivate(path, body); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -60,7 +60,7 @@ func TestLoadPairedRulesReportsPendingWhenStageCannotBePublished(t *testing.T) {
 	approved := []byte("# Approved replacement\nrules: []\n")
 	c := &config.Config{Path: filepath.Join(dir, signalConfig), Rules: signalRules, RulesSHA256: rulesDigest(approved)}
 	stage := c.RulesPath() + "." + c.RulesSHA256
-	if err := approval.WritePrivate(stage, approved); err != nil {
+	if err := statefile.WritePrivate(stage, approved); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(dir, "unapproved.yaml")

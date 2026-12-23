@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 var t0 = time.Unix(1_800_000_000, 0).UTC()
@@ -112,7 +113,7 @@ func TestJournalCloseWithInheritedInstanceDescriptor(t *testing.T) {
 			}
 			keep := func(lock *InstanceLock) {
 				// A duplicate retains the same flock, just as a forked child's copy does.
-				fd, err := unix.FcntlInt(lock.local.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+				fd, err := lock.DuplicateDescriptor()
 				must(t, err)
 				t.Cleanup(func() { must(t, unix.Close(fd)) })
 			}
@@ -149,11 +150,11 @@ func TestJournalCloseWithInheritedInstanceDescriptor(t *testing.T) {
 			}
 			j, err := OpenJournalBeforeReplayWaiting(dir, func() time.Time {
 				if !tc.callback {
-					lock, ok := heldLocks.Load(dir)
+					lock, ok := statefile.HeldInstance(dir)
 					if !ok {
 						t.Fatal("no lock during replay")
 					}
-					keep(lock.(*InstanceLock))
+					keep(lock)
 				}
 				return t0
 			}, "", startup, nil)
@@ -585,7 +586,7 @@ func TestInstanceWaitCannotAcquireAReplacementLock(t *testing.T) {
 	held, err := LockInstance(dir)
 	must(t, err)
 	defer func() { CloseInstance(dir, held) }()
-	path := filepath.Join(dir, instanceLockName)
+	path := filepath.Join(dir, statefile.InstanceLockName)
 	lock, err := LockOfflineWaiting(dir, func() error {
 		if err := os.Rename(path, path+".old"); err != nil {
 			return err
@@ -684,41 +685,5 @@ func TestCreateJournalCallsTheSyncHookForTheDirectory(t *testing.T) {
 	wrapped := &os.PathError{Op: "sync", Path: "dir", Err: syscall.EINVAL}
 	if err := createJournal(filepath.Join(t.TempDir(), journalName), id, hook(wrapped, &saw)); err != nil || !saw {
 		t.Fatalf("File.Sync failure skipped the fsync fallback (called=%v): %v", saw, err)
-	}
-}
-
-func TestDirectoryFlushReportsTheCallThatReachedDisk(t *testing.T) {
-	dir := t.TempDir()
-	f, err := os.Open(dir)
-	must(t, err)
-	defer f.Close()
-	how, err := syncParent(f)
-	must(t, err)
-	switch runtime.GOOS {
-	case "darwin":
-		if how != flushFull && how != flushSync {
-			t.Fatalf("directory flush reported %q", how)
-		}
-	default:
-		if how != flushSync {
-			t.Fatalf("directory flush reported %q", how)
-		}
-	}
-	t.Logf("directory flush: %s", how)
-
-	var full, plain int
-	how, err = flushDir(f, func(int) error { full++; return nil }, func(int) error { plain++; return os.ErrInvalid })
-	if err != nil || how != flushFull || full != 1 || plain != 0 {
-		t.Fatalf("supported full flush: %s calls=%d/%d err=%v", how, full, plain, err)
-	}
-	how, err = flushDir(f, func(int) error { full++; return syscall.EINVAL }, func(int) error { plain++; return nil })
-	if err != nil || how != flushSync || plain != 1 {
-		t.Fatalf("F_FULLFSYNC failure: %s fsyncs=%d err=%v", how, plain, err)
-	}
-	if _, err := flushDir(f, func(int) error { return os.ErrClosed }, func(int) error {
-		plain++
-		return os.ErrInvalid
-	}); !errors.Is(err, os.ErrInvalid) || plain != 2 {
-		t.Fatalf("failed fsync syscall: %v, fsyncs=%d", err, plain)
 	}
 }

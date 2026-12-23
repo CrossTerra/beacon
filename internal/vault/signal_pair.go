@@ -11,8 +11,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
+
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // SignalPair names the two slots after an offline caller has verified the actors and their common
@@ -47,8 +49,8 @@ func SignalCollectorBinding(origin, account string) Binding {
 }
 
 func (p SignalPair) bindings() ([2]Binding, error) {
-	if _, err := approval.RecordEgress(p.Origin); err != nil || p.AssistantActor == "" && !strings.HasPrefix(p.Origin, "https://") ||
-		!approval.ValidID(p.Person, "act") || !approval.ValidID(p.ApprovalActor, "act") || !approval.ValidID(p.CollectorActor, "act") ||
+	if _, err := signalpeer.OriginHost(p.Origin); err != nil || p.AssistantActor == "" && !strings.HasPrefix(p.Origin, "https://") ||
+		!statefile.ValidID(p.Person, "act") || !statefile.ValidID(p.ApprovalActor, "act") || !statefile.ValidID(p.CollectorActor, "act") ||
 		p.ApprovalActor == p.CollectorActor || p.Person == p.ApprovalActor || p.Person == p.CollectorActor ||
 		p.CollectorAccount == "" || len(p.CollectorAccount) > 200 || strings.ContainsFunc(p.CollectorAccount, unicode.IsSpace) ||
 		strings.ContainsFunc(p.CollectorAccount, unicode.IsControl) ||
@@ -66,11 +68,11 @@ func PutSignalPair(ctx context.Context, dir string, pair SignalPair, appKey, col
 	if pair.Activation != [32]byte{} || pair.AssistantActor != "" {
 		return errSignalPair
 	}
-	lock, err := approval.LockInstance(dir)
+	lock, err := statefile.LockInstance(dir)
 	if err != nil {
 		return err
 	}
-	defer approval.CloseInstance(dir, lock)
+	defer statefile.CloseInstance(dir, lock)
 	u, err := openSignalPair(dir)
 	if err != nil {
 		return err
@@ -83,14 +85,14 @@ func PutSignalPair(ctx context.Context, dir string, pair SignalPair, appKey, col
 // SignalPairUpdate holds the pre-verification generation. It never rebases onto an edit.
 type SignalPairUpdate struct {
 	dir  string
-	lock *approval.OfflineLock
+	lock *statefile.OfflineLock
 	key  []byte
 	info os.FileInfo
 	base [32]byte
 	db   *gokeepasslib.Database
 }
 
-func BeginSignalPair(lock *approval.OfflineLock) (*SignalPairUpdate, error) {
+func BeginSignalPair(lock *statefile.OfflineLock) (*SignalPairUpdate, error) {
 	if err := lock.Check(); err != nil {
 		return nil, err
 	}
@@ -102,7 +104,7 @@ func BeginSignalPair(lock *approval.OfflineLock) (*SignalPairUpdate, error) {
 }
 
 func openSignalPair(dir string) (*SignalPairUpdate, error) {
-	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
 		return nil, err
 	}
 	if err := existingVault(dir); !errors.Is(err, ErrExists) {
@@ -444,7 +446,7 @@ func checkPairKey(ctx context.Context, dir string, key []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err != nil || !errors.Is(existingVault(dir), ErrExists) {
+	if _, err := statefile.CheckPrivate(dir, os.ModeDir|0o700); err != nil || !errors.Is(existingVault(dir), ErrExists) {
 		return ErrConflict
 	}
 	current, err := readKeyFile(dir)
@@ -469,7 +471,7 @@ func (u *SignalPairUpdate) syncRetry(check func() error) error {
 	if checkDatabaseBase(u.dir, u.base, u.info) != nil {
 		return ErrConflict
 	}
-	return approval.FlushDirectory(u.dir)
+	return statefile.FlushDirectory(u.dir)
 }
 
 // Do not mistake a hidden or misbound Signal entry for an empty install. Only the live entries

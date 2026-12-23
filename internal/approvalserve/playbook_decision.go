@@ -8,7 +8,7 @@ import (
 )
 
 func (p *playbookPoller) confirmDecision(work context.Context, f approval.FrozenPlaybookDecision, nonce string, credential []byte, at time.Time) approval.PlaybookDecisionResult {
-	if p.peer == nil || p.peer.current().MissingPlaybookDispositions() != "" {
+	if p.peer == nil || approval.MissingPlaybookDispositions(p.peer.current()) != "" {
 		return approval.PlaybookDecisionResult{Result: approval.PlaybookNotSent}
 	}
 	refs := f.Refs()

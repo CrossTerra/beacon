@@ -13,6 +13,8 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -42,15 +44,15 @@ type SignalPreparation struct {
 
 func (p SignalPreparation) files() (manifest, collector, rules []byte, err error) {
 	if p.Version != 1 && p.Version != 2 || p.Version == 1 && (p.AssistantActor != "" || !strings.HasPrefix(p.Origin, "https://")) ||
-		p.Version == 2 && (!approval.ValidID(p.AssistantActor, "act") || p.AssistantActor == p.Person || p.AssistantActor == p.ApprovalActor || p.AssistantActor == p.CollectorActor) ||
-		!approval.ValidID(p.Journal, "jrn") ||
-		!approval.ValidID(p.Person, "act") || !approval.ValidSignalHandle(p.Handle) ||
-		!approval.ValidID(p.ApprovalActor, "act") || !approval.ValidID(p.CollectorActor, "act") ||
+		p.Version == 2 && (!statefile.ValidID(p.AssistantActor, "act") || p.AssistantActor == p.Person || p.AssistantActor == p.ApprovalActor || p.AssistantActor == p.CollectorActor) ||
+		!statefile.ValidID(p.Journal, "jrn") ||
+		!statefile.ValidID(p.Person, "act") || !signalpeer.ValidHandle(p.Handle) ||
+		!statefile.ValidID(p.ApprovalActor, "act") || !statefile.ValidID(p.CollectorActor, "act") ||
 		p.Person == p.ApprovalActor || p.Person == p.CollectorActor || p.ApprovalActor == p.CollectorActor ||
 		!hexDigest(p.LocalBase) || !hexDigest(p.VaultBase) {
 		return nil, nil, nil, errSignalPreparation
 	}
-	if _, err := approval.RecordEgress(p.Origin); err != nil {
+	if _, err := signalpeer.OriginHost(p.Origin); err != nil {
 		return nil, nil, nil, errSignalPreparation
 	}
 	cfg := p.starter()
@@ -126,7 +128,7 @@ func HasSignalPreparation(dir string) (bool, error) {
 // canonical directory is an error, not fallback authorization for a legacy key.
 func LoadSignalPreparation(dir string) (*SignalPreparation, error) {
 	path := filepath.Join(dir, SignalPreparationDir)
-	if _, err := approval.CheckPrivate(path, os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
+	if _, err := statefile.CheckPrivate(path, os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, errSignalPreparation
@@ -153,7 +155,7 @@ func LoadSignalPreparation(dir string) (*SignalPreparation, error) {
 }
 
 func readSignalFile(path string) ([]byte, error) {
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +171,7 @@ func readSignalFile(path string) ([]byte, error) {
 // PrepareSignal publishes a complete directory without replacing even an empty destination.
 // A crash before rename leaves only ignored, nonsecret files. A crash after rename leaves
 // this exact preparation available for re-verification, never an independently active config.
-func PrepareSignal(lock *approval.OfflineLock, p SignalPreparation, before, after func() error) error {
+func PrepareSignal(lock *statefile.OfflineLock, p SignalPreparation, before, after func() error) error {
 	if err := lock.Check(); err != nil {
 		return err
 	}
@@ -188,17 +190,17 @@ func PrepareSignal(lock *approval.OfflineLock, p SignalPreparation, before, afte
 		body []byte
 	}{{signalManifest, m}, {signalConfig, c}, {signalRules, r}} {
 		path := filepath.Join(stage, file.name)
-		f, err := approval.OpenPrivate(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		f, err := statefile.OpenPrivate(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 		if err != nil {
 			return err
 		}
 		defer os.Remove(path)
 		_, err = f.Write(file.body)
-		if err := errors.Join(err, approval.SyncPrivateFile(f), f.Close()); err != nil {
+		if err := errors.Join(err, statefile.SyncPrivateFile(f), f.Close()); err != nil {
 			return err
 		}
 	}
-	if err := approval.FlushDirectory(stage); err != nil {
+	if err := statefile.FlushDirectory(stage); err != nil {
 		return err
 	}
 	if before != nil {
@@ -217,5 +219,5 @@ func PrepareSignal(lock *approval.OfflineLock, p SignalPreparation, before, afte
 			return err
 		}
 	}
-	return approval.FlushDirectory(dir)
+	return statefile.FlushDirectory(dir)
 }

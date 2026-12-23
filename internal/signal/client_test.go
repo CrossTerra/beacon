@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/signal"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 const token = "sig_test_token"
@@ -50,7 +50,7 @@ func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
 	var outbound atomic.Int32
 	var advertiseAll atomic.Bool
 	fake := egresstest.NewSignalServer(t, signaltest.CollectorBearers(token), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == approval.SignalCapabilitiesPath {
+		if r.URL.Path == signalpeer.SignalCapabilitiesPath {
 			reply := none
 			if advertiseAll.Load() {
 				reply = full
@@ -85,12 +85,12 @@ func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
 	defer secret.Clear()
 	u, _ := url.Parse(fake.URL)
 	c := signal.New(u, egress.Transport([]string{egress.Address(u)}), secret)
-	var caps approval.SignalCapabilities
-	c.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	var caps signalpeer.SignalCapabilities
+	c.CapabilityPolicy.Gate = func() signalpeer.SignalCapabilities { return caps }
 	ctx := t.Context()
 	read := func() {
 		t.Helper()
-		caps, err = approval.ReadSignalCapabilities(ctx, fake.URL, buildinfo.Collector, secret.Authorize, nil)
+		caps, err = signalpeer.ReadSignalCapabilities(ctx, fake.URL, buildinfo.Collector, secret.Authorize, nil)
 		if err != nil || caps.Unknown() {
 			t.Fatalf("discovery: %v", err)
 		}
@@ -100,7 +100,7 @@ func TestCollectorCapabilitiesAreOnlyAnAvailabilityGate(t *testing.T) {
 		if missing == "" && err == nil {
 			return
 		}
-		if missing == "" || !errors.Is(err, approval.MissingCapability(missing)) {
+		if missing == "" || !errors.Is(err, signalpeer.MissingCapability(missing)) {
 			t.Fatalf("got %v, want missing %q", err, missing)
 		}
 	}
@@ -139,19 +139,19 @@ func TestCollectorSealingCapabilityOnlyGatesSealedBodies(t *testing.T) {
 	s := signaltest.New(t, token)
 	defer s.Close()
 	c, _ := client(t, s, "personal_events", "sealed_events")
-	caps := approval.SignalCapabilities{
-		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+	caps := signalpeer.SignalCapabilities{
+		Status: signalpeer.SignalCapabilitiesKnown, Contracts: &signalpeer.PeerContracts{Formats: []int{signalpeer.NewBeaconBuild("dev", "").Format}},
 		Names: []string{"collector.events", "collector.restrictions"},
 	}
-	c.CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	c.CapabilityPolicy.Gate = func() signalpeer.SignalCapabilities { return caps }
 	if got, err := c.Write(t.Context(), plain); err != nil || got.Outcome != signal.Written || len(s.Events()) != 1 || !bytes.Equal(s.Events()[0].Body, plain) {
 		t.Fatalf("the optional seal capability blocked or altered a plain event: %+v %v", got, err)
 	}
-	if _, err := c.Write(t.Context(), sealed); !errors.Is(err, approval.MissingCapability("collector.sealed_events")) || len(s.Events()) != 1 || len(s.RequestsFor("fixture:2")) != 0 {
+	if _, err := c.Write(t.Context(), sealed); !errors.Is(err, signalpeer.MissingCapability("collector.sealed_events")) || len(s.Events()) != 1 || len(s.RequestsFor("fixture:2")) != 0 {
 		t.Fatalf("a sealed event escaped without sealing support: %v", err)
 	}
 	caps.Names = slices.Delete(caps.Names, 1, 2)
-	if _, err := c.Write(t.Context(), plain); !errors.Is(err, approval.MissingCapability("collector.restrictions")) || len(s.RequestsFor("fixture:1")) != 1 {
+	if _, err := c.Write(t.Context(), plain); !errors.Is(err, signalpeer.MissingCapability("collector.restrictions")) || len(s.RequestsFor("fixture:1")) != 1 {
 		t.Fatalf("a personal event escaped without restriction support: %v", err)
 	}
 }

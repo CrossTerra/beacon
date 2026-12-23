@@ -19,6 +19,8 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/passkey"
+	"github.com/CrossTerra/beacon/internal/revieworigin"
+	"github.com/CrossTerra/beacon/internal/statefile"
 	"github.com/CrossTerra/beacon/internal/testfixture/webauthntest"
 	"github.com/CrossTerra/beacon/internal/vault"
 	"github.com/CrossTerra/beacon/internal/webauthn"
@@ -72,7 +74,7 @@ func pairSetup(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
 	pairOK(t, vault.Create(dir)) // fixture only, without Secret Service
-	o, err := approval.ParseOrigin(approval.LocalOrigin, "")
+	o, err := revieworigin.ParseOrigin(revieworigin.LocalOrigin, "")
 	pairOK(t, err)
 	pairOK(t, localstate.Save(dir, o))
 	j, err := approval.OpenJournal(dir, pairTime, "")
@@ -90,15 +92,15 @@ func pairReaderConfigs(t *testing.T, dir string) {
 	}}
 	b, err := json.Marshal(settings)
 	pairOK(t, err)
-	pairOK(t, approval.WritePrivate(filepath.Join(dir, "action-providers.json"), b))
+	pairOK(t, statefile.WritePrivate(filepath.Join(dir, "action-providers.json"), b))
 	cfg := config.Config{Signal: config.Signal{URL: fixturePair.Origin}, Person: config.Person{Handle: "@fixture"},
 		Rules: "rules.yaml", State: "collector", Mode: config.DryRun, Sources: []config.Source{}}
 	b, err = cfg.Marshal()
 	pairOK(t, err)
-	pairOK(t, approval.WritePrivate(filepath.Join(dir, "config.yaml"), b))
-	pairOK(t, approval.WritePrivate(filepath.Join(dir, "rules.yaml"), []byte("rules: []\n")))
+	pairOK(t, statefile.WritePrivate(filepath.Join(dir, "config.yaml"), b))
+	pairOK(t, statefile.WritePrivate(filepath.Join(dir, "rules.yaml"), []byte("rules: []\n")))
 	pairOK(t, os.Mkdir(filepath.Join(dir, "collector"), 0o700))
-	pairOK(t, approval.WritePrivate(filepath.Join(dir, "collector", "cursors.json"), []byte(`{"fixture":"unchanged"}`)))
+	pairOK(t, statefile.WritePrivate(filepath.Join(dir, "collector", "cursors.json"), []byte(`{"fixture":"unchanged"}`)))
 }
 
 func assertPairReaders(t *testing.T, dir string, visible bool) {
@@ -142,7 +144,7 @@ func TestSignalPairInterruptedChild(t *testing.T) {
 	if dir == "" {
 		return
 	}
-	if _, err := approval.CheckPrivate(filepath.Join(dir, pairMarker), 0o600); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Join(dir, pairMarker), 0o600); err != nil {
 		t.Fatal("refusing to run the child outside a marked test fixture")
 	}
 	const interrupted = 47
@@ -164,7 +166,7 @@ func TestSignalPairPublicationSurvivesProcessExit(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			dir := pairSetup(t)
 			pairReaderConfigs(t, dir)
-			pairOK(t, approval.WritePrivate(filepath.Join(dir, pairMarker), nil))
+			pairOK(t, statefile.WritePrivate(filepath.Join(dir, pairMarker), nil))
 			before := pairRead(t, dir, pairDB)
 			assertPairReaders(t, dir, false)
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSignalPairInterruptedChild$")
@@ -185,7 +187,7 @@ func TestSignalPairPublicationSurvivesProcessExit(t *testing.T) {
 				t.Fatal("unexpected candidate at the interruption boundary")
 			}
 			for _, path := range candidates {
-				_, err := approval.CheckPrivate(path, 0o600)
+				_, err := statefile.CheckPrivate(path, 0o600)
 				pairOK(t, err)
 				b, err := os.ReadFile(path)
 				pairOK(t, err)
@@ -212,7 +214,7 @@ func TestSignalPairPublicationSurvivesProcessExit(t *testing.T) {
 
 func enrolledFixtureKey(t *testing.T, dir string) func() []byte {
 	t.Helper()
-	rp := webauthn.RelyingParty{ID: "localhost", Origin: approval.LocalOrigin}
+	rp := webauthn.RelyingParty{ID: "localhost", Origin: revieworigin.LocalOrigin}
 	code, err := passkey.Issue(dir, pairTime)
 	pairOK(t, err)
 	create, assert, _, err := passkey.Begin(dir, rp, code, pairTime)
@@ -256,10 +258,10 @@ func TestSignalPairPreservesAnEnrolledWriteVaultAndUnrelatedEntries(t *testing.T
 	write, err := keychain.FromString("fixture-provider-write-value")
 	pairOK(t, err)
 	defer write.Clear()
-	lock, err := approval.LockInstance(dir)
+	lock, err := statefile.LockInstance(dir)
 	pairOK(t, err)
 	storeErr := keychain.StoreActionWrite(dir, b, write, beforeKey)
-	pairOK(t, approval.CloseInstance(dir, lock))
+	pairOK(t, statefile.CloseInstance(dir, lock))
 	pairOK(t, storeErr)
 	files := []string{pairKey, "settings.json", "action-providers.json", "config.yaml", "journal.log", "rules.yaml",
 		"collector/cursors.json", "passkeys.json", "write-vault.json", "write-github.sealed"}
@@ -319,10 +321,10 @@ func TestSignalPairRefusesExistingPartialOrDifferentBindings(t *testing.T) {
 			case "same keys":
 				relay, want = app, nil
 			case "live instance":
-				lock, err := approval.LockInstance(dir)
+				lock, err := statefile.LockInstance(dir)
 				pairOK(t, err)
-				defer approval.CloseInstance(dir, lock)
-				want = approval.ErrLocked
+				defer statefile.CloseInstance(dir, lock)
+				want = statefile.ErrLocked
 			case "missing database":
 				pairOK(t, os.Remove(filepath.Join(dir, pairDB)))
 				want = vault.ErrPartial
@@ -350,7 +352,7 @@ func TestSignalPairActivationRequiresTheMatchingCommit(t *testing.T) {
 	if err := vault.CheckSignalPairActivation(ctx, dir, pair); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("an uncommitted preparation passed the activation check")
 	}
-	lock, err := approval.LockOffline(dir)
+	lock, err := statefile.LockOffline(dir)
 	pairOK(t, err)
 	defer lock.Close()
 	u, err := vault.BeginSignalPair(lock)

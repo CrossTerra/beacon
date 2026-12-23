@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -86,7 +86,7 @@ func (s ActionSlot) StoreRead(dir string, token Secret) error {
 
 func (s ActionSlot) StoreReadWithStatus(dir string, token Secret) (string, error) {
 	b, _, ok := s.location(false)
-	if !ok || !ActionToken(token) || !approval.HoldsInstance(dir) {
+	if !ok || !ActionToken(token) || !statefile.HoldsInstance(dir) {
 		return "", errActionCredential
 	}
 	if err := vault.Create(dir); err != nil && !errors.Is(err, vault.ErrExists) {
@@ -209,7 +209,7 @@ func (s ActionSlot) receiptPath(dir string) string {
 }
 
 func (s ActionSlot) noteReceipt(dir, stamp string) string {
-	if stamp != "" && approval.WritePrivate(s.receiptPath(dir), []byte(stamp)) == nil {
+	if stamp != "" && statefile.WritePrivate(s.receiptPath(dir), []byte(stamp)) == nil {
 		return "saved"
 	}
 	return ActionSlotUnconfirmed
@@ -219,7 +219,7 @@ func (s ActionSlot) hasReceipt(dir, stamp string) bool {
 	if stamp == "" {
 		return false
 	}
-	f, err := approval.OpenPrivate(s.receiptPath(dir), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(s.receiptPath(dir), os.O_RDONLY)
 	if err != nil {
 		return false
 	}
@@ -274,7 +274,7 @@ func (s ActionSlot) SaveStatus(dir string) string { return ActionSlotStatuses(di
 
 func (s ActionSlot) writeStamp(dir, file string) string {
 	name := "write-" + strings.TrimPrefix(file, "slot:") + ".sealed"
-	info, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600)
+	info, err := statefile.CheckPrivate(filepath.Join(dir, name), 0o600)
 	if err != nil {
 		return ""
 	}

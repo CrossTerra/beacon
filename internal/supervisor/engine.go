@@ -7,8 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const (
@@ -116,7 +117,7 @@ func (e *engine) add(c Command, f *fixed) (*job, error) {
 }
 
 func (e *engine) prepare(r request) message {
-	if !approval.ValidID(r.RunID, "run") || r.Ticket == 0 || r.Command == nil || e.runs[r.Ticket] != nil {
+	if !statefile.ValidID(r.RunID, "run") || r.Ticket == 0 || r.Command == nil || e.runs[r.Ticket] != nil {
 		return message{Error: codeLaunch}
 	}
 	for _, j := range e.runs {

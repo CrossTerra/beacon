@@ -6,8 +6,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 var errCollectorSetupBusy = errors.New("another command is setting up the collector for this instance")
@@ -32,7 +33,7 @@ func LockCollectorSetup(dir string) (*os.File, error) {
 		return nil, ErrCollectorSetupLock
 	}
 	info, err := f.Stat()
-	current, pathErr := approval.CheckPrivate(dir, os.ModeDir|0o700)
+	current, pathErr := statefile.CheckPrivate(dir, os.ModeDir|0o700)
 	if err != nil || pathErr != nil || !os.SameFile(info, current) {
 		f.Close()
 		return nil, ErrCollectorSetupLock

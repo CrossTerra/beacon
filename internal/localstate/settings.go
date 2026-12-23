@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/revieworigin"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const settingsFile = "settings.json"
@@ -57,9 +58,9 @@ func Dir(path string, create bool) (string, error) {
 	}
 	dir := filepath.Join(parent, filepath.Base(path))
 	if create {
-		err = approval.PrivateDir(dir)
+		err = statefile.PrivateDir(dir)
 	} else {
-		_, err = approval.CheckPrivate(dir, os.ModeDir|0o700)
+		_, err = statefile.CheckPrivate(dir, os.ModeDir|0o700)
 	}
 	return dir, err
 }
@@ -69,39 +70,40 @@ type settings struct {
 	Login  string `json:"tailscale_login,omitempty"`
 }
 
-func Load(dir string) (approval.Origin, error) {
+func Load(dir string) (revieworigin.Origin, error) {
 	o, _, err := LoadSnapshot(dir)
 	return o, err
 }
 
 // LoadSnapshot returns the origin and the digest of exactly the bytes validated.
-func LoadSnapshot(dir string) (approval.Origin, [32]byte, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, settingsFile), os.O_RDONLY)
+func LoadSnapshot(dir string) (revieworigin.Origin, [32]byte, error) {
+	f, err := statefile.OpenPrivate(filepath.Join(dir, settingsFile), os.O_RDONLY)
 	if err != nil {
-		return approval.Origin{}, [32]byte{}, err
+		return revieworigin.Origin{}, [32]byte{}, err
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil || len(b) > 4096 {
-		return approval.Origin{}, [32]byte{}, errors.New("could not read settings.json")
+		return revieworigin.Origin{}, [32]byte{}, errors.New("could not read settings.json")
 	}
-	if obj, err := approval.ParseObject(b); err != nil || approval.CheckKeys(obj, "", "origin", "tailscale_login") != nil {
-		return approval.Origin{}, [32]byte{}, errors.New("invalid settings.json")
+	obj, err := statefile.ParseObject(b)
+	if _, unexpected := statefile.UnexpectedKey(obj, "origin", "tailscale_login"); err != nil || unexpected {
+		return revieworigin.Origin{}, [32]byte{}, errors.New("invalid settings.json")
 	}
 	var s settings
 	if err := json.Unmarshal(b, &s); err != nil {
-		return approval.Origin{}, [32]byte{}, errors.New("invalid settings.json")
+		return revieworigin.Origin{}, [32]byte{}, errors.New("invalid settings.json")
 	}
-	o, err := approval.ParseOrigin(s.Origin, s.Login)
+	o, err := revieworigin.ParseOrigin(s.Origin, s.Login)
 	return o, sha256.Sum256(b), err
 }
 
 // Save writes the fixed settings shape, including the origin on a separate line for the installer's preflight.
 // The caller holds the instance lock.
-func Save(dir string, origin approval.Origin) error {
+func Save(dir string, origin revieworigin.Origin) error {
 	b, err := json.MarshalIndent(settings{origin.URL(), origin.TailscaleLogin()}, "", "  ")
 	if err != nil {
 		return err
 	}
-	return approval.WritePrivate(filepath.Join(dir, settingsFile), append(b, '\n'))
+	return statefile.WritePrivate(filepath.Join(dir, settingsFile), append(b, '\n'))
 }

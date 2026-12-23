@@ -9,8 +9,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
+
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const assistantService = "signal-assistant"
@@ -21,7 +23,7 @@ func SignalAssistantBinding(origin, person, actor string) Binding {
 }
 
 func validAssistant(person, app, collector, assistant string) bool {
-	return approval.ValidID(assistant, "act") && assistant != person && assistant != app && assistant != collector
+	return statefile.ValidID(assistant, "act") && assistant != person && assistant != app && assistant != collector
 }
 
 // A single canonical slot is allowed for each Signal role, including after rotation.
@@ -88,7 +90,7 @@ func findSignalAssistant(db *gokeepasslib.Database, b Binding) (*gokeepasslib.En
 func assistantEntryBinding(e *gokeepasslib.Entry, origin string) Binding {
 	person, actor, ok := strings.Cut(e.GetContent("beacon.account"), ":")
 	b := SignalAssistantBinding(origin, person, actor)
-	if !ok || !approval.ValidID(person, "act") || !validAssistant(person, "", "", actor) || !matchesBinding(e, b) ||
+	if !ok || !statefile.ValidID(person, "act") || !validAssistant(person, "", "", actor) || !matchesBinding(e, b) ||
 		!SignalKeyFormat([]byte(e.GetPassword())) || e.Get(pairPerson) != nil || e.Get(pairActor) != nil || e.Get(pairCommit) != nil {
 		return Binding{}
 	}
@@ -264,7 +266,7 @@ func CheckLegacySignalPairing(ctx context.Context, dir, origin, person, app stri
 }
 
 func inspectLegacySignalAssistant(ctx context.Context, dir, origin, person, app string, inspect func(*SignalPairUpdate, *gokeepasslib.Entry) error) (actor, secret string, err error) {
-	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(app, "act") || app == person {
+	if _, err := signalpeer.OriginHost(origin); err != nil || !statefile.ValidID(person, "act") || !statefile.ValidID(app, "act") || app == person {
 		return "", "", ErrConflict
 	}
 	if err := ctx.Err(); err != nil {
@@ -318,7 +320,7 @@ func inspectLegacySignalAssistant(ctx context.Context, dir, origin, person, app 
 // CommitLegacySignal changes only the app and assistant entries. The configured collector is
 // neither used for verification nor mutated, and the caller rechecks nonsecret local pins.
 func (u *SignalPairUpdate) CommitLegacySignal(ctx context.Context, origin, person, app, assistant string, collector Binding, appKey, assistantKey []byte, c SignalPairCommit) error {
-	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(app, "act") || app == person ||
+	if _, err := signalpeer.OriginHost(origin); err != nil || !statefile.ValidID(person, "act") || !statefile.ValidID(app, "act") || app == person ||
 		!validAssistant(person, app, "", assistant) || !SignalKeyFormat(appKey) || !SignalKeyFormat(assistantKey) ||
 		subtle.ConstantTimeCompare(appKey, assistantKey) == 1 || collector.Service != "signal-collector" || collector.Origin != origin ||
 		c.Prepare == nil || c.Check == nil || u.db == nil || !u.HasLegacySignalCollector(collector) {

@@ -1,3 +1,4 @@
+// Package approval implements Beacon's local journal and Signal's approval record contract.
 package approval
 
 import (

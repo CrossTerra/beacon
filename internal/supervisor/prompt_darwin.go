@@ -3,8 +3,9 @@ package supervisor
 import (
 	"os"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // Unlink the empty file before putting any prompt bytes into it. The child
@@ -21,7 +22,7 @@ func stagePrompt(input []byte) (*os.File, error) {
 			_ = os.Remove(w.Name())
 		}
 	}()
-	r, err := approval.OpenPrivate(w.Name(), os.O_RDONLY)
+	r, err := statefile.OpenPrivate(w.Name(), os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}

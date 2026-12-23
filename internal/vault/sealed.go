@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const maxSealed = 4096
@@ -35,7 +35,7 @@ func HasSealed(dir, service string) bool {
 	if name == "" {
 		return false
 	}
-	info, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600)
+	info, err := statefile.CheckPrivate(filepath.Join(dir, name), 0o600)
 	return err == nil && info.Size() > 0 && info.Size() <= maxSealed
 }
 
@@ -55,12 +55,12 @@ func RemoveWriteCredentials(dir string) error {
 			return err
 		}
 	}
-	return approval.FlushDirectory(dir)
+	return statefile.FlushDirectory(dir)
 }
 
 // RemoveGoogleWrite removes only the Google actions ciphertext, without opening it.
 func RemoveGoogleWrite(dir string) error {
-	if !approval.HoldsInstance(dir) {
+	if !statefile.HoldsInstance(dir) {
 		return ErrConflict
 	}
 	if err := os.Remove(filepath.Join(dir, sealedName("google"))); err != nil {
@@ -69,13 +69,13 @@ func RemoveGoogleWrite(dir string) error {
 		}
 		return err
 	}
-	return approval.FlushDirectory(dir)
+	return statefile.FlushDirectory(dir)
 }
 
 // StoreSealed writes only an authenticated ciphertext. The write-vault key-check file is not modified.
 func StoreSealed(dir, service string, ciphertext []byte) error {
 	name := sealedName(service)
-	if name == "" || len(ciphertext) == 0 || len(ciphertext) > maxSealed || !approval.HoldsInstance(dir) {
+	if name == "" || len(ciphertext) == 0 || len(ciphertext) > maxSealed || !statefile.HoldsInstance(dir) {
 		return ErrUnreadable
 	}
 	return writePrivate(dir, name, ciphertext)
@@ -86,7 +86,7 @@ func LoadSealed(dir, service string) ([]byte, error) {
 	if name == "" {
 		return nil, ErrUnreadable
 	}
-	f, err := approval.OpenPrivate(filepath.Join(dir, name), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, name), os.O_RDONLY)
 	if err != nil {
 		return nil, ErrUnreadable
 	}

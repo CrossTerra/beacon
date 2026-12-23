@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 var testPairing = SignalPair{Origin: "https://signal.fixture.test", Person: "act_01m6a6ft00e40r2081040g2081",
@@ -26,11 +27,11 @@ func pairingTestDir(t *testing.T) string {
 	if err := Create(dir); err != nil {
 		t.Fatal(err)
 	}
-	f, err := approval.LockInstance(dir)
+	f, err := statefile.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := approval.CloseInstance(dir, f); err != nil {
+	if err := statefile.CloseInstance(dir, f); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -38,7 +39,7 @@ func pairingTestDir(t *testing.T) string {
 
 func pairingTestUpdate(t *testing.T, dir string) *SignalPairUpdate {
 	t.Helper()
-	lock, err := approval.LockOffline(dir)
+	lock, err := statefile.LockOffline(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

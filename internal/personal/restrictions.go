@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 type Binding struct {
@@ -45,10 +45,10 @@ func (s Store) read(name string) ([]string, error) {
 	if !s.Configured() {
 		return nil, errState
 	}
-	if _, err := approval.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
 		return nil, err
 	}
-	f, err := approval.OpenPrivate(filepath.Join(s.Dir, name), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(s.Dir, name), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -89,7 +89,7 @@ func (s Store) write(name string, stems []string) error {
 	if err != nil {
 		return err
 	}
-	return approval.WritePrivate(filepath.Join(s.Dir, name), b)
+	return statefile.WritePrivate(filepath.Join(s.Dir, name), b)
 }
 
 func (s Store) Confirmed() ([]string, error) { return s.read(confirmed) }
@@ -118,7 +118,7 @@ func (s Store) Observe(restricted Restrictions, subjects iter.Seq[string]) error
 	if err == nil && slices.Equal(prior, stems) {
 		return err
 	}
-	if _, err := approval.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
 		return err
 	}
 	return s.write(observed, stems)

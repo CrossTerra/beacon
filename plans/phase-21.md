@@ -132,8 +132,9 @@ The collector uses these from approval packages; each moves before its old home 
 
 | Today | Used by the collector for | Moves to |
 | --- | --- | --- |
-| `internal/approval` `files.go`, `ids.go`, `Object`/`ParseObject`, `RecordEgress` | Private files, the instance and offline locks, the Signal origin check | A new package for private state files (for example `internal/statefile`) |
-| `internal/approval` `signal_peer.go` capability types, `CachedRecordedCapabilities` | Capability gating in `internal/signal`, `internal/coverage`, `cmd/beacon` | `internal/signal` |
+| `internal/approval` `files.go`, `ids.go`, `Object`/`ParseObject`, `RecordEgress` | Private files, the instance and offline locks, the Signal origin check | `internal/statefile` (moved in slice 2a; the origin check is `signalpeer.OriginHost`) |
+| `internal/approval` `origin.go` | The review origin, which the web page keeps | `internal/revieworigin` (slice 2a) |
+| `internal/approval` `signal_peer.go` capability types, `CachedRecordedCapabilities` | Capability gating in `internal/signal`, `internal/coverage`, `cmd/beacon` | `internal/signalpeer` (slice 2a), a leaf package: `internal/signal` imports the credential packages, so the approval code could not import it |
 | `internal/approvalserve` `Run`, `preparePairedCollector`, `signal_peer.go` | Starting the reaper and the collector; refreshing capabilities | `cmd/beacon/serve.go` and the collector job (below) |
 | `internal/actionexec` `pair_signal.go`, `verify_signal.go` (`CollectorRelay`, `CheckSignalPair`), `RecoverCollector`, Signal settings and egress in `record_settings.go` and `settings.go` | Pairing, collector key checks, rules stage recovery | A new pairing package (for example `internal/pairing`) and `internal/localstate` |
 | `internal/actionexec` `rules_diff.go`, `rules_policy.go` | Explaining what a rules change sends more or protects less | `internal/rules` |
@@ -343,6 +344,11 @@ Exit gate: in a fixture paired collector, narrow a rule and the private list wit
 reload and send under the new rule; widen one and see it wait for passkey review, then apply when approved.
 
 ### Slice 2 — The collector stands alone (DEC-130, first part)
+
+Built as three pull requests, so each stays small enough to review: 2a moves the shared helpers out of
+`internal/approval`; 2b moves pairing out of `internal/actionexec` and changes verification, the installation ID and
+the fingerprint; 2c moves discovery into the collector and adds `service.json` and readiness. Slice 2a is built: a
+test fails when a collector package imports approval code, with exceptions that name the slice that ends each one.
 
 - Move the shared helpers out of `internal/approval` and `internal/actionexec` (table above).
 - Collector-owned discovery with the collector key; the `signal-peer-404` socket call goes.

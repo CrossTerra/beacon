@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 type wireFixture struct {
@@ -187,14 +187,14 @@ func TestWedgedReaperEventuallyExits(t *testing.T) {
 		t.Skip("supervisor refuses to run as root")
 	}
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := approval.PrivateDir(dir); err != nil {
+	if err := statefile.PrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := approval.LockInstance(dir)
+	lock, err := statefile.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer approval.CloseInstance(dir, lock)
+	defer statefile.CloseInstance(dir, lock)
 	s, err := Open(t.Context(), dir, lock, Options{AttributeWait: 75 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -228,14 +228,14 @@ func TestUnexpectedReaperExitFailsClosed(t *testing.T) {
 		t.Skip("supervisor refuses to run as root")
 	}
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := approval.PrivateDir(dir); err != nil {
+	if err := statefile.PrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := approval.LockInstance(dir)
+	lock, err := statefile.LockInstance(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer approval.CloseInstance(dir, lock)
+	defer statefile.CloseInstance(dir, lock)
 	var logs bytes.Buffer
 	s, err := Open(t.Context(), dir, lock, Options{Diagnostics: &logs})
 	if err != nil {

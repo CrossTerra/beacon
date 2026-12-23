@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // HelperExit is called before the CLI (and by test binaries) to enter one of two private exec modes.
@@ -86,10 +88,10 @@ func reap(dir string) error {
 }
 
 func checkLock(dir string, lock *os.File) error {
-	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(dir, os.ModeDir|0o700); err != nil {
 		return ErrReaper
 	}
-	expected, err := approval.CheckPrivate(filepath.Join(dir, "instance.lock"), 0o600)
+	expected, err := statefile.CheckPrivate(filepath.Join(dir, "instance.lock"), 0o600)
 	if err != nil {
 		return ErrReaper
 	}
