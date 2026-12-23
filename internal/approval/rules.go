@@ -50,32 +50,8 @@ func ParseRulesPrivate(raw string) (seal.OwnerList, error) {
 	return list, nil
 }
 
-// RulesPrivateJSON is the canonical JSON for a config's owner list. Empty lists
-// are omitted, so equivalent empty lists always yield the same base.
-func RulesPrivateJSON(list seal.OwnerList) ([]byte, error) {
-	o := Object{}
-	var words []any
-	for _, w := range list.Words {
-		if w.Exact {
-			words = append(words, Object{"exact": w.Text})
-		} else {
-			words = append(words, w.Text)
-		}
-	}
-	if len(words) != 0 {
-		o["words"] = words
-	}
-	for k, list := range map[string][]string{"senders": list.Senders, "labels": list.Labels} {
-		if len(list) != 0 {
-			values := make([]any, len(list))
-			for i, v := range list {
-				values[i] = v
-			}
-			o[k] = values
-		}
-	}
-	return Canonical(o)
-}
+// RulesPrivateJSON is the canonical JSON for a config's owner list.
+func RulesPrivateJSON(list seal.OwnerList) ([]byte, error) { return list.CanonicalJSON() }
 
 // RulesReview is local display evidence, not part of the binding or journal.
 type RulesReview struct {

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
@@ -23,9 +25,11 @@ type Binding struct {
 type Store struct {
 	Dir string
 	Binding
+	afterConfirmLock func() // test seam: runs while SetConfirmed holds the lock
 }
 
 const confirmed = "personal-confirmations.json"
+const confirmLock = "personal-confirmations.lock"
 const observed = "personal-restrictions.json"
 const maxStems = 64
 const maxRecordBytes = 96 << 10 // even 64 JSON-escaped 200-byte stems fit
@@ -131,11 +135,19 @@ func (s Store) Allows(stem string) bool {
 	return err == nil && slices.Contains(stems, stem)
 }
 
-// SetConfirmed changes only the local record. The review service serializes
-// these writes and calls this only after verifying the separate assertion.
+// SetConfirmed changes only the local record. The review service calls it to confirm only after verifying the
+// separate assertion; beacon restrictions remove calls it to remove. A lock file serializes the two processes.
 func (s Store) SetConfirmed(stem string, enable bool) error {
 	if !s.validStem(stem) {
 		return errState
+	}
+	unlock, err := s.lockConfirmations()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if s.afterConfirmLock != nil {
+		s.afterConfirmLock()
 	}
 	stems, err := s.Confirmed()
 	if err != nil {
@@ -152,4 +164,22 @@ func (s Store) SetConfirmed(stem string, enable bool) error {
 		return nil
 	}
 	return s.write(confirmed, stems)
+}
+
+func (s Store) lockConfirmations() (func(), error) {
+	if !s.Configured() {
+		return nil, errState
+	}
+	if _, err := statefile.CheckPrivate(s.Dir, os.ModeDir|0o700); err != nil {
+		return nil, err
+	}
+	f, err := statefile.OpenPrivate(filepath.Join(s.Dir, confirmLock), os.O_RDWR|os.O_CREATE)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }

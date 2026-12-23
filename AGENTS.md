@@ -20,6 +20,7 @@ Read this file first. Before writing code, read [`plans/README.md`](plans/README
 | --- | --- |
 | Add or change a source | [Adapter guide](docs/adapters.md), [source reference](docs/sources.md) |
 | Change rules, projection, or sealing | [Rules](docs/rules.md), [request projection](docs/events.md#the-request-body) |
+| Change how a paired collector's rules or personal restrictions are applied | [Change rules on a paired collector](docs/rules.md#change-rules-on-a-paired-collector), [trust model](docs/trust-model.md#what-beacon-authorizes-locally) |
 | Change the outbox, retries, leases, or sending to Signal | [Collector outbox](docs/events.md#the-outbox), [send path](docs/architecture.md#the-path-of-an-item), [approval record delivery](docs/go-approvals.md#journal-and-record-delivery) |
 | Change approvals, passkeys, or approve-all | [Approvals](docs/approvals.md), [passkeys](docs/go-approvals.md#passkey-setup), [approval windows](docs/go-approvals.md#approval-windows) |
 | Change review pages or browser sessions | [Browser review](docs/go-approvals.md#browser-review) |
