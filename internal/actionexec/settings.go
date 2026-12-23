@@ -19,6 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/prgates"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -32,7 +33,7 @@ func SignalMCPEgress(origin string) (egress.Host, error) {
 	if err != nil {
 		return host, err
 	}
-	routes := append(slices.Clone(signalIdentityRoutes[:]), "POST "+SignalMCPPath)
+	routes := append(pairing.IdentityRoutes(), "POST "+SignalMCPPath)
 	return host.WithRoutes("beacon mcp: assistant verification and app JSON-RPC", routes), nil
 }
 
@@ -301,10 +302,10 @@ func (s Settings) Hosts() []egress.Host {
 		if host, err := approval.RecordEgress(s.Signal.Origin); err == nil {
 			questions, _ := approval.QuestionEgress(s.Signal.Origin) // same validated origin
 			playbook, _ := approval.PlaybookEgress(s.Signal.Origin)
-			pairing, _ := SignalPairingEgress(s.Signal.Origin)
+			pair, _ := pairing.SignalPairingEgress(s.Signal.Origin)
 			mcp, _ := SignalMCPEgress(s.Signal.Origin)
 			capabilities, _ := approval.CapabilitiesEgress(s.Signal.Origin)
-			hosts = append(hosts, egress.Sorted([]egress.Host{host, pairing, mcp, questions, playbook, capabilities})...)
+			hosts = append(hosts, egress.Sorted([]egress.Host{host, pair, mcp, questions, playbook, capabilities})...)
 		}
 	}
 	return hosts

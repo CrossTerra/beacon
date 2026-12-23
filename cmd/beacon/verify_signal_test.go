@@ -123,7 +123,7 @@ func (f *verificationFixture) transport(allowed []string) http.RoundTripper {
 			body = f.appMe
 		case "app /api/actors/" + checkApp:
 			body = f.app
-		case "app /api/actors/" + checkPerson, "app /api/actors/" + checkOther:
+		case "app /api/actors/" + checkPerson, "app /api/actors/" + checkOther, "collector /api/actors/" + checkPerson, "collector /api/actors/" + checkOther:
 			body = f.person
 		case "collector /api/me":
 			body = f.relayMe
@@ -228,8 +228,8 @@ func TestSignalOnboardingVerifiesWithoutLocalChanges(t *testing.T) {
 				if code != 0 || !strings.Contains(stdout, "Nothing was saved or activated") || !strings.Contains(stderr, "(input hidden)") {
 					t.Fatal("a good verification did not succeed in the terminal")
 				}
-				want := []string{"app /api/me", "app /api/actors/" + checkApp, "app /api/actors/" + checkPerson,
-					"collector /api/me", "collector /api/actors/" + checkRelay, "collector " + checkGrantPath}
+				want := []string{"collector /api/me", "collector /api/actors/" + checkRelay, "collector /api/actors/" + checkPerson,
+					"app /api/me", "app /api/actors/" + checkApp, "collector " + checkGrantPath}
 				if !reflect.DeepEqual(want, f.calls) || !reflect.DeepEqual(before, fixtureTree(t, root)) {
 					t.Fatal("verification changed state or did not check both keys")
 				}
@@ -454,6 +454,40 @@ func TestSignalOnboardingInterruptedWithoutChanges(t *testing.T) {
 	}
 }
 
+// Signal leaves approval_app out once it has no approval apps (DEC-130). The collector's checks pass without it,
+// still refuse a collector that is an approval app, and the approval app must still say it is one.
+func TestSignalVerificationWithoutApprovalAppField(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(f *verificationFixture)
+		ok   bool
+	}{
+		{"collector without the field", func(f *verificationFixture) {
+			delete(f.relayMe["actor"].(approval.Object), "approval_app")
+			delete(f.relay, "approval_app")
+		}, true},
+		{"collector that is an approval app", func(f *verificationFixture) {
+			f.relayMe["actor"].(approval.Object)["approval_app"] = true
+		}, false},
+		{"collector details that say approval app", func(f *verificationFixture) { f.relay["approval_app"] = true }, false},
+		{"approval app without the field", func(f *verificationFixture) {
+			delete(f.appMe["actor"].(approval.Object), "approval_app")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir, config := filepath.Join(root, "state"), filepath.Join(root, "config.yaml")
+			f := signalVerificationFixture(t)
+			tc.edit(f)
+			input := verifyInput(t, checkOrigin, checkAppKey) + "\n" + checkRelayKey + "\n"
+			code, stdout, stderr := runSignalCheck(t.Context(), t, f, input, verificationArgs(dir, config, "@fixture"))
+			if (code == 0) != tc.ok || tc.ok && !strings.Contains(stdout, "Nothing was saved or activated") {
+				t.Fatalf("exit %d, want ok=%v: %s %s", code, tc.ok, stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestSignalOnboardingRefusesANewActorForAnExistingApprovalBinding(t *testing.T) {
 	root := t.TempDir()
 	dir, config := filepath.Join(root, "state"), filepath.Join(root, "config.yaml")
@@ -464,7 +498,8 @@ func TestSignalOnboardingRefusesANewActorForAnExistingApprovalBinding(t *testing
 	input := verifyInput(t, checkOrigin, checkAppKey) + "\n" + checkRelayKey + "\n"
 	code, stdout, stderr := runSignalCheck(t.Context(), t, f, input, verificationArgs(dir, config, "@fixture"))
 	if code == 0 || stdout != "" || !strings.Contains(stderr, "existing actor pin") ||
-		!reflect.DeepEqual(f.calls, []string{"app /api/me"}) || !reflect.DeepEqual(before, fixtureTree(t, root)) {
+		!reflect.DeepEqual(f.calls, []string{"collector /api/me", "collector /api/actors/" + checkRelay, "collector /api/actors/" + checkPerson, "app /api/me"}) ||
+		!reflect.DeepEqual(before, fixtureTree(t, root)) {
 		t.Fatal("verification did not preserve the approval actor pin")
 	}
 }

@@ -281,8 +281,11 @@ and the [wire vectors](../contracts/review-loop-records.json).
   `401` asks for a new code; `409` handles known pairing refusals; other 4xx except `408` are refusals.
   A timeout, lost response or other unexpected result is unknown. Beacon does not replay the exchange.
 - `GET /api/me` checks a collector candidate or verifies the claimed role against the key actually
-  sent. `GET /api/actors/{id}` verifies actor capabilities and active person details. Role verification
-  rejects wrong pins, inactive actors, extra scopes or extra capabilities as applicable. It stops on
+  sent. `GET /api/actors/{id}` verifies actor capabilities and active person details. The collector's key
+  reads the person it works for; only a pairing that keeps an existing collector confirms the person with the
+  approval app's key. `approval_app` must be `true` for the approval app; for the collector and assistant it
+  may be `false` or absent. Role verification rejects wrong pins, inactive actors, extra scopes or extra
+  capabilities as applicable. It stops on
   unreadable replies or non-`200`; a key check distinguishes refusal (`401`) from unavailability.
 - `GET /api/api-keys?limit=100` checks the collector's specific active relay grant. Beacon requires
   exact attached identities, not wildcard grants, for verified pairing; a mismatch or missing key

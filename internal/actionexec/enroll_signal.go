@@ -6,13 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/pairing"
 )
 
 // RegisterSignal verifies the new /beacon key and pins a cutover to the same app actor and person.
@@ -39,34 +37,15 @@ func RegisterSignal(ctx context.Context, dir, origin string, key keychain.Secret
 	if old != nil && old.Origin != origin {
 		return errors.New("the code is for a different Signal origin")
 	}
-	v := newSignalCheck(origin, host, transport)
-	defer v.client.CloseIdleConnections()
-	var me signalCaller
-	if err := v.get(ctx, key, buildinfo.App, verifyMePath, &me); err != nil {
+	var pin *pairing.AppPin
+	if old != nil {
+		pin = &pairing.AppPin{Actor: old.Actor, Person: old.Person}
+	}
+	app, err := pairing.CheckAppKey(ctx, origin, host, key, pin, transport)
+	if err != nil {
 		return err
 	}
-	slices.Sort(me.Scopes)
-	if me.Actor.Type != "integration" || !approval.ValidID(me.Actor.ID, "act") || !slices.Equal(me.Scopes, []string{"read", "write"}) {
-		return errors.New("expected an integration approval-app key with exactly read and write scopes")
-	}
-	if old != nil && old.Actor != me.Actor.ID {
-		return errors.New("rotate the key on the same Signal app actor; this code names another one")
-	}
-	var app, person signalCheckActor
-	if err := v.get(ctx, key, buildinfo.App, verifyActorPath+me.Actor.ID, &app); err != nil {
-		return err
-	}
-	if app.ID != me.Actor.ID || app.Type != "integration" || app.ApprovalApp == nil || !*app.ApprovalApp || string(app.Deactivated) != "null" ||
-		!approval.ValidID(app.WorksFor, "act") || app.WorksFor == app.ID || old != nil && old.Person != app.WorksFor {
-		return errors.New("the approval app does not work for the required active person")
-	}
-	if err := v.get(ctx, key, buildinfo.App, verifyActorPath+app.WorksFor, &person); err != nil {
-		return err
-	}
-	if person.ID != app.WorksFor || person.Type != "human" || string(person.Deactivated) != "null" {
-		return errors.New("the approval app does not work for an active person")
-	}
-	next := SignalSettings{Origin: origin, Actor: app.ID, Person: person.ID, Handle: strings.TrimPrefix(person.Handle, "@")}
+	next := SignalSettings{Origin: origin, Actor: app.Actor, Person: app.Person, Handle: app.Handle}
 	if _, err := next.identity(); err != nil {
 		return err
 	}

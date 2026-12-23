@@ -136,7 +136,7 @@ The collector uses these from approval packages; each moves before its old home 
 | `internal/approval` `origin.go` | The review origin, which the web page keeps | `internal/revieworigin` (slice 2a) |
 | `internal/approval` `signal_peer.go` capability types, `CachedRecordedCapabilities` | Capability gating in `internal/signal`, `internal/coverage`, `cmd/beacon` | `internal/signalpeer` (slice 2a), a leaf package: `internal/signal` imports the credential packages, so the approval code could not import it |
 | `internal/approvalserve` `Run`, `preparePairedCollector`, `signal_peer.go` | Starting the reaper and the collector; refreshing capabilities | `cmd/beacon/serve.go` and the collector job (below) |
-| `internal/actionexec` `pair_signal.go`, `verify_signal.go` (`CollectorRelay`, `CheckSignalPair`), `RecoverCollector`, Signal settings and egress in `record_settings.go` and `settings.go` | Pairing, collector key checks, rules stage recovery | A new pairing package (for example `internal/pairing`) and `internal/localstate` |
+| `internal/actionexec` `pair_signal.go`, `verify_signal.go` (`CollectorRelay`, `CheckSignalPair`), `RecoverCollector`, Signal settings and egress in `record_settings.go` and `settings.go` | Pairing, collector key checks, rules stage recovery | `internal/pairing` (the exchange and key checks, slice 2b). The Signal settings and `RecoverCollector` carry the record, question and playbook connections too, so they move when slices 6 to 8 remove those, not before. |
 | `internal/actionexec` `rules_diff.go`, `rules_policy.go` | Explaining what a rules change sends more or protects less | `internal/rules` |
 | `internal/review` sign-in, sessions, `personal.go`, `sent.go` | Restriction confirmation; the Sent to Signal view | `internal/web` (slice 4a, DEC-141); `beacon restrictions remove` in the terminal (DEC-142) |
 | `internal/actsocket` `signal-peer-404`, `types` readiness call | The collector reporting an unexpected 404; the installer and pairing checking the service | The collector owns discovery itself; readiness reads the service's own status (slice 2) |
@@ -351,10 +351,13 @@ reload and send under the new rule; widen one and see it wait for passkey review
 
 ### Slice 2 — The collector stands alone (DEC-130, first part)
 
-Built as three pull requests, so each stays small enough to review: 2a moves the shared helpers out of
-`internal/approval`; 2b moves pairing out of `internal/actionexec` and changes verification, the installation ID and
-the fingerprint; 2c moves discovery into the collector and adds `service.json` and readiness. Slice 2a is built: a
-test fails when a collector package imports approval code, with exceptions that name the slice that ends each one.
+Built as four pull requests, so each stays small enough to review: 2a moves the shared helpers out of
+`internal/approval`; 2b moves the pairing exchange and key checks to `internal/pairing` and changes verification;
+2c the installation ID and the fingerprint; 2d moves discovery into the collector and adds `service.json` and
+readiness. Slice 2a is built: a test fails when a collector package imports approval code, with exceptions that
+name the slice that ends each one. Slice 2b is built: the collector's and assistant's checks accept an actor reply
+without `approval_app` (the approval app must still say `true`), and the collector's key reads the person, except
+when a pairing keeps an existing collector and so has only the new approval-app key.
 
 - Move the shared helpers out of `internal/approval` and `internal/actionexec` (table above).
 - Collector-owned discovery with the collector key; the `signal-peer-404` socket call goes.

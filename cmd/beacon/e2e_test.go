@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/config"
@@ -27,6 +26,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/lease"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/outbox"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -158,7 +158,7 @@ func trackE2EPairingResponse(checker *egresstest.SignalChecker, response *http.R
 	const limit = 32 << 10
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	response.Body.Close()
-	var issued actionexec.SignalPairing
+	var issued pairing.SignalPairing
 	defer issued.Clear()
 	if err != nil || len(data) > limit || json.Unmarshal(data, &issued) != nil || issued.App == nil || issued.Collector == nil || issued.Assistant == nil {
 		clear(data)

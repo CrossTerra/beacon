@@ -21,6 +21,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -127,9 +128,9 @@ func (a *app) mcpCredential(ctx context.Context, state string) (mcpBinding, keyc
 		return binding, key, mcpFailure{reason: mcpConflict}
 	}
 	binding.Assistant = actor
-	err = actionexec.CheckSignalAssistant(ctx, s.Origin, s.Person, actor, key, a.transport)
-	var status actionexec.SignalCheckHTTPError
-	var mismatch actionexec.SignalIdentityMismatch
+	err = pairing.CheckSignalAssistant(ctx, s.Origin, s.Person, actor, key, a.transport)
+	var status pairing.SignalCheckHTTPError
+	var mismatch pairing.SignalIdentityMismatch
 	switch {
 	case err == nil:
 		return binding, key, mcpFailure{}
@@ -137,7 +138,7 @@ func (a *app) mcpCredential(ctx context.Context, state string) (mcpBinding, keyc
 		return binding, key, mcpHTTPFailure(status.Status)
 	case errors.As(err, &mismatch):
 		return binding, key, mcpFailure{reason: mcpIdentityMismatch}
-	case errors.Is(err, actionexec.ErrSignalCheckResponse):
+	case errors.Is(err, pairing.ErrSignalCheckResponse):
 		return binding, key, mcpFailure{reason: mcpResponseError}
 	default:
 		return binding, key, mcpFailure{reason: mcpUnreachable}

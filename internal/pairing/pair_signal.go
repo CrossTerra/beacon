@@ -1,4 +1,5 @@
-package actionexec
+// Package pairing exchanges a Signal pairing code for keys and checks what Signal says about them.
+package pairing
 
 import (
 	"bytes"
@@ -10,10 +11,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const signalPairPath = "/api/beacon/pair"
@@ -32,11 +34,11 @@ func pairingRefused(status int) error {
 }
 
 func SignalPairingEgress(origin string) (egress.Host, error) {
-	h, err := approval.RecordEgress(origin)
+	h, err := signalpeer.OriginHost(origin)
 	if err != nil {
 		return egress.Host{}, errors.New("pairing with Signal requires an HTTPS origin (HTTP only on a literal loopback IP), with no path, query or credentials")
 	}
-	routes := append([]string{"GET " + approval.SignalCapabilitiesPath, "POST " + signalPairPath}, signalVerificationRoutes()...)
+	routes := append([]string{"GET " + signalpeer.SignalCapabilitiesPath, "POST " + signalPairPath}, signalVerificationRoutes()...)
 	return h.WithRoutes("Signal onboarding", routes), nil
 }
 
@@ -69,7 +71,7 @@ type SignalPairing struct {
 	Person               struct{ ID, Handle string }
 	App                  *pairedRole `json:"approval_app"`
 	Collector, Assistant *pairedRole
-	Capabilities         approval.SignalCapabilities `json:"-"`
+	Capabilities         signalpeer.SignalCapabilities `json:"-"`
 }
 
 func (p *SignalPairing) Clear() {
@@ -97,16 +99,16 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	if !keychain.SignalAPIKey(bearer) {
 		return nil, errors.New("invalid Signal pairing bearer")
 	}
-	caps, err := approval.ReadSignalCapabilities(ctx, origin, buildinfo.Pairing, bearer.Authorize, transport)
+	caps, err := signalpeer.ReadSignalCapabilities(ctx, origin, buildinfo.Pairing, bearer.Authorize, transport)
 	const codeUnused = "the pairing code was not exchanged; it is still usable within its original ten-minute validity period"
 	if err != nil {
 		return nil, fmt.Errorf("%w; %s", err, codeUnused)
 	}
 	if !caps.Unknown() && !caps.Compatible() {
-		return nil, fmt.Errorf("%s: the server does not advertise Beacon's contract format; %s", approval.ContractsFormatMismatch, codeUnused)
+		return nil, fmt.Errorf("%s: the server does not advertise Beacon's contract format; %s", signalpeer.ContractsFormatMismatch, codeUnused)
 	}
 	if name := caps.PairingMissing(keepCollector); name != "" {
-		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support; %s", approval.MissingCapability(name), codeUnused)
+		return nil, fmt.Errorf("%w; ask the server operator to update Beacon pairing support; %s", signalpeer.MissingCapability(name), codeUnused)
 	}
 	if err := check(); err != nil {
 		return nil, err
@@ -166,7 +168,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 		return nil, ErrPairingInvalidSuccess
 	}
 	p := new(SignalPairing)
-	fields, err := approval.ParseObject(b)
+	fields, err := statefile.ParseObject(b)
 	allowed := []string{"person", "approval_app", "assistant"}
 	if !keepCollector {
 		allowed = append(allowed, "collector")
@@ -174,7 +176,8 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 	// ParseObject rejects duplicate fields, including those nested inside a role object.
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err != nil || len(fields) != len(allowed) || approval.CheckKeys(fields, "", allowed...) != nil || dec.Decode(p) != nil || !p.valid(keepCollector, bearer) {
+	_, unexpected := statefile.UnexpectedKey(fields, allowed...)
+	if err != nil || len(fields) != len(allowed) || unexpected || dec.Decode(p) != nil || !p.valid(keepCollector, bearer) {
 		p.Clear()
 		return nil, ErrPairingInvalidSuccess
 	}
@@ -183,7 +186,7 @@ func ExchangeSignalPairing(ctx context.Context, origin string, bearer keychain.S
 }
 
 func (p *SignalPairing) valid(keepCollector bool, bearer keychain.Secret) bool {
-	if !approval.ValidID(p.Person.ID, "act") || !approval.ValidSignalHandle(p.Person.Handle) || p.App == nil || p.Assistant == nil || keepCollector != (p.Collector == nil) {
+	if !statefile.ValidID(p.Person.ID, "act") || !signalpeer.ValidHandle(p.Person.Handle) || p.App == nil || p.Assistant == nil || keepCollector != (p.Collector == nil) {
 		return false
 	}
 	actors := map[string]bool{p.Person.ID: true}
@@ -203,8 +206,8 @@ func (p *SignalPairing) valid(keepCollector bool, bearer keychain.Secret) bool {
 			return false
 		}
 		secret := role.Key.Secret.Secret
-		if !approval.ValidID(role.Actor.ID, "act") || !approval.ValidSignalHandle(role.Actor.Handle) || actors[role.Actor.ID] ||
-			!approval.ValidID(role.Key.ID, "key") || keys[role.Key.ID] || !keychain.SignalAPIKey(secret) || secret.Same(bearer) ||
+		if !statefile.ValidID(role.Actor.ID, "act") || !signalpeer.ValidHandle(role.Actor.Handle) || actors[role.Actor.ID] ||
+			!statefile.ValidID(role.Key.ID, "key") || keys[role.Key.ID] || !keychain.SignalAPIKey(secret) || secret.Same(bearer) ||
 			!keychain.SignalKeyID(secret, role.Key.ID) || !exactScopes(role.Key.Scopes, want) {
 			return false
 		}
@@ -245,11 +248,11 @@ func (v signalCheck) assistant(ctx context.Context, secret keychain.Secret, pers
 
 // CheckSignalAssistant uses the same identity and actor-details check as pairing.
 func CheckSignalAssistant(ctx context.Context, origin, person, actor string, secret keychain.Secret, transport func([]string) http.RoundTripper) error {
-	host, err := approval.RecordEgress(origin)
+	host, err := signalpeer.OriginHost(origin)
 	if err != nil {
 		return err
 	}
-	if !approval.ValidID(person, "act") || !approval.ValidID(actor, "act") || actor == person || !keychain.SignalAPIKey(secret) {
+	if !statefile.ValidID(person, "act") || !statefile.ValidID(actor, "act") || actor == person || !keychain.SignalAPIKey(secret) {
 		return errors.New("invalid Signal assistant binding")
 	}
 	v := newSignalCheck(origin, host, transport)

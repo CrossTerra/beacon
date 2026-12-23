@@ -171,7 +171,7 @@ func (f *pairingFixture) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			object = map[string]approval.Object{"/api/me": f.appMe, "/api/actors/" + checkApp: f.app, "/api/actors/" + checkPerson: f.person}[path]
 		case "Bearer " + f.keys[1]:
 			if !f.keepCollector {
-				object = map[string]approval.Object{"/api/me": f.relayMe, "/api/actors/" + checkRelay: f.relay,
+				object = map[string]approval.Object{"/api/me": f.relayMe, "/api/actors/" + checkRelay: f.relay, "/api/actors/" + checkPerson: f.person,
 					checkGrantPath: {"data": []approval.Object{f.grant}, "next_cursor": nil}}[path]
 			}
 		case "Bearer " + f.keys[2]:

@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/actionexec"
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/cursor"
@@ -20,6 +19,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	personalstate "github.com/CrossTerra/beacon/internal/personal"
 	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/runner"
@@ -110,7 +110,7 @@ func (a *app) pairedRelay(ctx context.Context, p *pairedEnrollment, cfg *config.
 		return nil, err
 	}
 	defer key.Clear()
-	return actionexec.CollectorRelay(ctx, actionexec.SignalCheckTarget{Origin: p.prep.Origin,
+	return pairing.CollectorRelay(ctx, pairing.SignalCheckTarget{Origin: p.prep.Origin,
 		PersonID: p.prep.Person, CollectorActor: p.prep.CollectorActor}, key, a.transport)
 }
 

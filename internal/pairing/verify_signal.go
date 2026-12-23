@@ -1,4 +1,4 @@
-package actionexec
+package pairing
 
 import (
 	"context"
@@ -12,10 +12,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // SignalCheckTarget comes from the operator and local configuration, never from a credential.
@@ -27,9 +28,9 @@ type SignalCheckTarget struct {
 // PinPerson adds an independent selector. An ID and a handle can coexist; Signal must confirm both.
 func (t *SignalCheckTarget) PinPerson(selector string) error {
 	var field *string
-	if handle, ok := strings.CutPrefix(selector, "@"); ok && approval.ValidSignalHandle(handle) {
+	if handle, ok := strings.CutPrefix(selector, "@"); ok && signalpeer.ValidHandle(handle) {
 		field, selector = &t.Handle, handle
-	} else if approval.ValidID(selector, "act") {
+	} else if statefile.ValidID(selector, "act") {
 		field = &t.PersonID
 	} else {
 		return errors.New("specify the intended Signal person as @handle or an act_ actor ID")
@@ -55,7 +56,7 @@ func signalVerificationRoutes() []string {
 
 // SignalVerificationEgress is for the v1 manual verification flow, which always requires TLS.
 func SignalVerificationEgress(origin string) (egress.Host, error) {
-	host, err := approval.RecordEgress(origin)
+	host, err := signalpeer.OriginHost(origin)
 	if err != nil || !strings.HasPrefix(origin, "https://") {
 		return egress.Host{}, errors.New("specify a trusted Signal HTTPS origin with no path, query, or credentials")
 	}
@@ -91,26 +92,30 @@ func CheckSignalPair(ctx context.Context, t SignalCheckTarget, app, collector ke
 }
 
 func (v signalCheck) checkPair(ctx context.Context, t SignalCheckTarget, app, collector keychain.Secret, issuedApp, issuedCollector *pairedRole) (VerifiedSignal, error) {
-	approvalApp, err := v.role(ctx, app, t.PersonID, t.ApprovalActor, "integration", true, false, issuedApp)
-	if err != nil {
-		return VerifiedSignal{}, fmt.Errorf("approval app: %w", err)
-	}
-	var person signalCheckActor
-	if err := v.get(ctx, app, buildinfo.App, verifyActorPath+approvalApp.Actor.WorksFor, &person); err != nil {
-		return VerifiedSignal{}, fmt.Errorf("intended person: %w", err)
-	}
-	if person.ID != approvalApp.Actor.WorksFor || person.Type != "human" || string(person.Deactivated) != "null" ||
-		!approval.ValidSignalHandle(person.Handle) || t.Handle != "" && person.Handle != t.Handle {
-		return VerifiedSignal{}, errors.New("the approval app does not work for the intended active human")
-	}
-
-	// Legacy pairing intentionally verifies only the newly issued credentials.
+	// Legacy pairing intentionally verifies only the newly issued credentials, so the approval app confirms the person.
 	if issuedApp != nil && issuedCollector == nil {
+		approvalApp, err := v.role(ctx, app, t.PersonID, t.ApprovalActor, "integration", true, false, issuedApp)
+		if err != nil {
+			return VerifiedSignal{}, fmt.Errorf("approval app: %w", err)
+		}
+		person, err := v.person(ctx, app, buildinfo.App, approvalApp.Actor.WorksFor, t.Handle)
+		if err != nil {
+			return VerifiedSignal{}, err
+		}
 		return VerifiedSignal{person.ID, person.Handle, approvalApp.Actor.ID, ""}, nil
 	}
-	relay, err := v.role(ctx, collector, person.ID, t.CollectorActor, "integration", false, true, issuedCollector)
+	// Otherwise the collector, the key Beacon keeps using, confirms the person (DEC-130).
+	relay, err := v.role(ctx, collector, t.PersonID, t.CollectorActor, "integration", false, true, issuedCollector)
 	if err != nil {
 		return VerifiedSignal{}, fmt.Errorf("collector: %w", err)
+	}
+	person, err := v.person(ctx, collector, buildinfo.Collector, relay.Actor.WorksFor, t.Handle)
+	if err != nil {
+		return VerifiedSignal{}, err
+	}
+	approvalApp, err := v.role(ctx, app, person.ID, t.ApprovalActor, "integration", true, false, issuedApp)
+	if err != nil {
+		return VerifiedSignal{}, fmt.Errorf("approval app: %w", err)
 	}
 	if relay.Actor.ID == approvalApp.Actor.ID {
 		return VerifiedSignal{}, errors.New("the approval app and collector must be separate Signal integrations")
@@ -119,6 +124,20 @@ func (v signalCheck) checkPair(ctx context.Context, t SignalCheckTarget, app, co
 		return VerifiedSignal{}, err
 	}
 	return VerifiedSignal{person.ID, person.Handle, approvalApp.Actor.ID, relay.Actor.ID}, nil
+}
+
+// person reads the person an actor works for with that actor's key, and checks it is an active human with the
+// pinned handle, if one is pinned.
+func (v signalCheck) person(ctx context.Context, key keychain.Secret, role buildinfo.Role, id, handle string) (signalCheckActor, error) {
+	var person signalCheckActor
+	if err := v.get(ctx, key, role, verifyActorPath+id, &person); err != nil {
+		return person, fmt.Errorf("intended person: %w", err)
+	}
+	if person.ID != id || person.Type != "human" || string(person.Deactivated) != "null" ||
+		!signalpeer.ValidHandle(person.Handle) || handle != "" && person.Handle != handle {
+		return person, errors.New("the paired key does not work for the intended active human")
+	}
+	return person, nil
 }
 
 type signalCheck struct {
@@ -191,7 +210,7 @@ func (v signalCheck) roleDetails(ctx context.Context, secret keychain.Secret, ro
 		return err
 	}
 	if detail.ID != m.ID || detail.Type != m.Type || detail.WorksFor != m.WorksFor || string(detail.Deactivated) != "null" ||
-		detail.ApprovalApp == nil || *detail.ApprovalApp != isApp || detail.Directory == nil || *detail.Directory ||
+		!approvalAppFlag(detail.ApprovalApp, isApp) || detail.Directory == nil || *detail.Directory ||
 		detail.Executes == nil || len(detail.Executes) != 0 || detail.Reconciles == nil || len(detail.Reconciles) != 0 {
 		return SignalIdentityMismatch("the Signal actor details did not confirm an active actor without other capabilities")
 	}
@@ -208,8 +227,8 @@ func (v signalCheck) caller(ctx context.Context, secret keychain.Secret, person,
 		want = append(want, "relay")
 	}
 	m := me.Actor
-	if m.Type != actorType || !approval.ValidID(m.ID, "act") || !approval.ValidID(m.WorksFor, "act") || m.ID == m.WorksFor ||
-		m.ApprovalApp == nil || *m.ApprovalApp != isApp || me.Curator == nil || *me.Curator || !exactScopes(me.Scopes, want) {
+	if m.Type != actorType || !statefile.ValidID(m.ID, "act") || !statefile.ValidID(m.WorksFor, "act") || m.ID == m.WorksFor ||
+		!approvalAppFlag(m.ApprovalApp, isApp) || me.Curator == nil || *me.Curator || !exactScopes(me.Scopes, want) {
 		return me, SignalIdentityMismatch("the Signal response did not confirm the required actor role and exact scopes")
 	}
 	if person != "" && person != m.WorksFor || actor != "" && actor != m.ID {
@@ -219,6 +238,15 @@ func (v signalCheck) caller(ctx context.Context, secret keychain.Secret, person,
 		return me, errors.New("the issued key does not match its Signal actor or key ID")
 	}
 	return me, nil
+}
+
+// approvalAppFlag checks an actor's approval_app field. The approval app must say true. Any other role may say
+// false or leave it out, as Signal does once it no longer has approval apps (DEC-130).
+func approvalAppFlag(flag *bool, isApp bool) bool {
+	if isApp {
+		return flag != nil && *flag
+	}
+	return flag == nil || !*flag
 }
 
 func exactScopes(got, want []string) bool {
@@ -236,8 +264,8 @@ func exactScopes(got, want []string) bool {
 // CollectorRelay independently reads the active paired key's exact relay identities.
 // It neither uses the approval app key nor attempts a write.
 func CollectorRelay(ctx context.Context, t SignalCheckTarget, key keychain.Secret, transport func([]string) http.RoundTripper) ([]string, error) {
-	host, err := approval.RecordEgress(t.Origin)
-	if err != nil || !approval.ValidID(t.PersonID, "act") || !approval.ValidID(t.CollectorActor, "act") || !keychain.SignalAPIKey(key) {
+	host, err := signalpeer.OriginHost(t.Origin)
+	if err != nil || !statefile.ValidID(t.PersonID, "act") || !statefile.ValidID(t.CollectorActor, "act") || !keychain.SignalAPIKey(key) {
 		return nil, errors.New("invalid paired collector binding")
 	}
 	v := newSignalCheck(t.Origin, host, transport)
@@ -281,7 +309,7 @@ func (v signalCheck) relayGrant(ctx context.Context, key keychain.Secret, me sig
 }
 
 func (v signalCheck) readRelayGrant(ctx context.Context, key keychain.Secret, me signalCaller) ([]string, error) {
-	if !approval.ValidID(me.Key.ID, "key") {
+	if !statefile.ValidID(me.Key.ID, "key") {
 		return nil, errors.New("the Signal response did not identify the collector key for grant verification")
 	}
 	var page struct {
