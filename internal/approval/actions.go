@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 type Action string
@@ -358,10 +360,8 @@ func (r Request) BatchEligible() bool {
 
 // CheckKeys reports the first unexpected key, using a JSON pointer. Use only in protocol replies, not logs.
 func CheckKeys(o Object, path string, allowed ...string) error {
-	for _, k := range slices.Sorted(maps.Keys(o)) {
-		if !slices.Contains(allowed, k) {
-			return Invalid(path + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(k))
-		}
+	if k, ok := statefile.UnexpectedKey(o, allowed...); ok {
+		return Invalid(path + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(k))
 	}
 	return nil
 }

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/signal"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 // Writer writes one body to Signal.
@@ -286,7 +286,7 @@ func (r *Reporter) heartbeat(ctx context.Context, name string, s *Source, now ti
 	}
 	res, err := r.API.ClaimLease(ctx, HeartbeatName(r.Person, name), r.Run, ttl)
 	var refused *signal.LeaseRefused
-	var missing approval.MissingCapability
+	var missing signalpeer.MissingCapability
 	switch {
 	case errors.Is(err, signal.ErrNoLeases):
 		// This Signal offers no leases: the snapshots are the whole report. Ask again in an hour.

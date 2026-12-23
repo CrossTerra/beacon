@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 // RecordTransport sends only an already-persisted Signal request. A missing/uncertain answer must be
@@ -86,14 +85,12 @@ const recordPath = "/api/app-records"
 var recordRoutes = [...]string{"POST " + recordPath}
 
 // RecordEgress is the single host used for record delivery, shared by the client and beacon egress.
-// HTTP is accepted only on a literal loopback IP for fakes.
 func RecordEgress(origin string) (egress.Host, error) {
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || (origin != u.Scheme+"://"+u.Host) || u.User != nil || strings.HasSuffix(u.Host, ":") ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+	h, err := signalpeer.OriginHost(origin)
+	if err != nil {
 		return egress.Host{}, errors.New("invalid Signal record origin")
 	}
-	return (egress.Host{Address: egress.Address(u)}).WithRoutes("Beacon Go service: approval records", recordRoutes[:]), nil
+	return h.WithRoutes("Beacon Go service: approval records", recordRoutes[:]), nil
 }
 
 // NewSignalRecords takes an opaque authorization hook from the credential package, already bound to origin

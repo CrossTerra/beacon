@@ -5,13 +5,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 const maxRecord = 1 << 20
 
 var (
 	replayNonce = pattern(`[0-9a-f]{32}`)
-	actorHandle = pattern(`[a-z0-9][a-z0-9._-]{0,63}`)
 )
 
 // SignalIdentity is supplied by trusted Signal settings, never the proposer.
@@ -25,7 +26,7 @@ func (s SignalIdentity) Valid() bool {
 }
 
 // ValidSignalHandle checks the handle without its leading @.
-func ValidSignalHandle(handle string) bool { return actorHandle.matches(handle) }
+func ValidSignalHandle(handle string) bool { return signalpeer.ValidHandle(handle) }
 
 // RequiresSignalRecordOptIn identifies actions whose records are not sent by default.
 func (a Action) RequiresSignalRecordOptIn() bool {
@@ -174,7 +175,7 @@ func record(id string, e *frame, s *proposalState, who SignalIdentity) ([]byte, 
 			return nil, Invalid("/subject")
 		}
 	case Run:
-		if !actorHandle.matches(who.Handle) || !ValidID(s.RunnerID, "run") {
+		if !ValidSignalHandle(who.Handle) || !ValidID(s.RunnerID, "run") {
 			return nil, Invalid("/subject")
 		}
 		subject = "agent-run:" + who.Handle + ":" + strings.TrimPrefix(s.RunnerID, "run_")

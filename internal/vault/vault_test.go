@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 func TestKeyFileIsPrivateAndAChangedFileIsNotOverwritten(t *testing.T) {
@@ -17,7 +18,7 @@ func TestKeyFileIsPrivateAndAChangedFileIsNotOverwritten(t *testing.T) {
 	if err := Create(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := approval.CheckPrivate(filepath.Join(dir, keyName), 0o600); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Join(dir, keyName), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := Binding{Service: "github", Origin: "https://api.github.com", Account: "github:user:1", Use: "read"}
@@ -119,7 +120,7 @@ func TestGetRefusesDuplicateBindingFields(t *testing.T) {
 
 func TestCreateDoesNotOverwriteAnExistingKeyFileOrVault(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := approval.PrivateDir(dir); err != nil {
+	if err := statefile.PrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	keyPath := filepath.Join(dir, keyName)
@@ -139,7 +140,7 @@ func TestCreateDoesNotOverwriteAnExistingKeyFileOrVault(t *testing.T) {
 	}
 
 	other := filepath.Join(t.TempDir(), "state")
-	if err := approval.PrivateDir(other); err != nil {
+	if err := statefile.PrivateDir(other); err != nil {
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(other, dbName)
@@ -183,7 +184,7 @@ func TestCreateDoesNotOverwriteAnExistingKeyFileOrVault(t *testing.T) {
 
 func TestSetupRefusesASecretServiceReferenceWithoutADatabase(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
-	if err := approval.PrivateDir(dir); err != nil {
+	if err := statefile.PrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	ref := filepath.Join(dir, keyRef)
@@ -214,7 +215,7 @@ func TestSetupFileKeyCancellation(t *testing.T) {
 		var staged string
 		beforeKeyLink = func(path string) {
 			staged = path
-			if info, err := approval.CheckPrivate(path, 0o600); err != nil || info.Size() == 0 {
+			if info, err := statefile.CheckPrivate(path, 0o600); err != nil || info.Size() == 0 {
 				t.Errorf("key was not staged before the cancellation check: %v", err)
 			}
 			cancel()

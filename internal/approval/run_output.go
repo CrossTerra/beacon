@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // MaxRunOutputBytes bounds combined stdout and stderr during execution and recovery.
@@ -40,7 +42,7 @@ func OpenRunOutput(stateDir, runner string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPrivateRegular(fd, uid); err != nil {
+	if err := statefile.CheckPrivateRegular(fd, uid); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}

@@ -1,4 +1,5 @@
-package approval
+// Package revieworigin is the review page's one canonical browser origin.
+package revieworigin
 
 import (
 	"errors"

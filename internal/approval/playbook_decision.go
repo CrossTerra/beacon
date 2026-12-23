@@ -19,7 +19,7 @@ const (
 
 // Dispositions have no legacy fallback: a compatible server must explicitly
 // advertise them, even if the existing owner inbox is already available.
-func (c SignalCapabilities) MissingPlaybookDispositions() string {
+func MissingPlaybookDispositions(c SignalCapabilities) string {
 	if c.Unknown() {
 		return "playbook.dispositions"
 	}
@@ -28,7 +28,7 @@ func (c SignalCapabilities) MissingPlaybookDispositions() string {
 
 func playbookDispositionsAvailable(ctx context.Context) bool {
 	gate := capabilityPolicy(ctx).Gate
-	return gate != nil && gate().MissingPlaybookDispositions() == ""
+	return gate != nil && MissingPlaybookDispositions(gate()) == ""
 }
 
 type PlaybookOwnDraft struct {

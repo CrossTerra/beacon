@@ -13,8 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // Command is built by a trusted caller after approval (or from a fixed job definition), never from
@@ -213,7 +214,7 @@ func spawn(self string, c Command, marker string, fixed bool) (out *job, err err
 		if !filepath.IsAbs(path) {
 			return nil, ErrLaunch
 		}
-		f, err := approval.OpenPrivate(path, output)
+		f, err := statefile.OpenPrivate(path, output)
 		if err != nil {
 			return nil, ErrLaunch
 		}

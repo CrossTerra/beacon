@@ -1,4 +1,4 @@
-package approval
+package signalpeer
 
 import (
 	"encoding/json"
@@ -13,7 +13,22 @@ import (
 
 	"github.com/CrossTerra/beacon/contracts"
 	"github.com/CrossTerra/beacon/internal/egress/egresstest"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func allCapabilities(t *testing.T) SignalCapabilities {
+	t.Helper()
+	c, err := ParseCapabilities([]byte(egresstest.CapabilitiesReply(t)))
+	must(t, err)
+	return c
+}
 
 func TestCapabilityFeaturesRequireAllOrDeclaredAlternatives(t *testing.T) {
 	for _, tc := range []struct {
@@ -61,7 +76,7 @@ func TestRetiredCapabilityLeavesNoGap(t *testing.T) {
 			t.Fatalf("retired or unused capability %q is not in the format-%d vocabulary", name, peerFormat)
 		}
 	}
-	c, err := parseSignalCapabilities([]byte(egresstest.CapabilitiesReply(t, gaplessCapabilities...)))
+	c, err := ParseCapabilities([]byte(egresstest.CapabilitiesReply(t, gaplessCapabilities...)))
 	must(t, err)
 	if !c.Compatible() || slices.ContainsFunc(gaplessCapabilities, c.Has) {
 		t.Fatalf("fixture reply was not a compatible list without retired or unused capabilities: %+v", c)
@@ -151,12 +166,12 @@ func TestCachedPeerObservesAtomicReplacement(t *testing.T) {
 func TestPeerPreservesListWhenFeatureLabelsChange(t *testing.T) {
 	dir := t.TempDir()
 	const origin, person = "https://signal.fixture.test", "act_01m6a6ft00e40r2082080g2081"
-	c, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, `["collector.events","collector.restrictions"]`))
+	c, err := ParseCapabilities(fmt.Appendf(nil, wirePeer, `["collector.events","collector.restrictions"]`))
 	must(t, err)
 	entry := SignalPeerEntry{CheckedAt: time.Now(), Beacon: NewBeaconBuild("dev", ""), SignalCapabilities: c, Missing: []CapabilityGap{{"collector.sealed_events", []string{"personal_events"}}}}
 	raw, err := json.Marshal(SignalPeer{Origin: origin, Person: person, SignalPeerEntry: entry})
 	must(t, err)
-	must(t, WritePrivate(filepath.Join(dir, signalPeerFile), raw))
+	must(t, statefile.WritePrivate(filepath.Join(dir, signalPeerFile), raw))
 	p, err := LoadSignalPeer(dir, origin, person)
 	must(t, err)
 	if p == nil || p.Unknown() || p.MissingFor("personal_events") != "" || p.MissingFor("sealed_events") != "collector.sealed_events" {
@@ -168,7 +183,7 @@ const wirePeer = `{"signal":{"version":"0.1.0","commit":null},"contracts":{"form
 
 func TestHostileSignalCapabilities(t *testing.T) {
 	for _, list := range []string{`null`, `{"pairing.v2":true}`, `["pairing.v2","pairing.v2"]`, `["foreign","foreign"]`, `["pairing.v2\u000a"]`, `["` + strings.Repeat("a", 65) + `"]`, `[` + strings.Repeat(`"a",`, 64) + `"b"]`} {
-		got, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, list))
+		got, err := ParseCapabilities(fmt.Appendf(nil, wirePeer, list))
 		if !errors.Is(err, ErrCapabilitiesInvalid) || got.Status != SignalCapabilitiesInvalid || !got.Unknown() || got.Has("pairing.v2") || len(got.Missing()) != 0 {
 			t.Fatalf("malformed list either escaped validation or looked like an empty advertisement: %s", list)
 		}
@@ -177,11 +192,11 @@ func TestHostileSignalCapabilities(t *testing.T) {
 		strings.Replace(fmt.Sprintf(wirePeer, `["pairing.v2"]`), `"commit":null`, `"commit":"sig_fixture_secret"`, 1),
 		strings.Replace(fmt.Sprintf(wirePeer, `["pairing.v2"]`), `"capabilities":`, `"capabilities":[],"capabilities":`, 1),
 	} {
-		if _, err := parseSignalCapabilities([]byte(body)); err == nil {
+		if _, err := ParseCapabilities([]byte(body)); err == nil {
 			t.Fatal("accepted forged metadata")
 		}
 	}
-	c, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, `["future.name","pairing.v2"]`))
+	c, err := ParseCapabilities(fmt.Appendf(nil, wirePeer, `["future.name","pairing.v2"]`))
 	if err != nil || len(c.Names) != 1 || c.Names[0] != "pairing.v2" || c.MissingFor("playbook_inbox") != "playbook.owner_queue" {
 		t.Fatalf("bad projection: %+v (%v)", c, err)
 	}
@@ -192,7 +207,7 @@ func TestSignalPeerBindingAndHistory(t *testing.T) {
 	const person = "act_01m6a6ft00e40r2081040g2081"
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-	c, err := parseSignalCapabilities(fmt.Appendf(nil, wirePeer, `["playbook.owner_queue"]`))
+	c, err := ParseCapabilities(fmt.Appendf(nil, wirePeer, `["playbook.owner_queue"]`))
 	if err != nil {
 		t.Fatal(err)
 	}

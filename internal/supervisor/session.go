@@ -10,8 +10,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const sessionFile = "supervisor.session"
@@ -27,7 +28,7 @@ type sessionRecord struct {
 }
 
 func oldSession(dir string, lock *os.File) (string, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, sessionFile), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, sessionFile), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/rules"
+	"github.com/CrossTerra/beacon/internal/statefile"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -152,7 +152,7 @@ func loadPairedCollector(dir string, p SignalPreparation, allow func(*config.Con
 
 func loadPairedCollectorConfig(dir string, p SignalPreparation) (*config.Config, error) {
 	path := PairedCollectorPath(dir)
-	if _, err := approval.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Dir(path), os.ModeDir|0o700); err != nil {
 		return nil, err
 	}
 	b, err := readCollectorFile(path)
@@ -176,7 +176,7 @@ func loadPairedCollectorConfig(dir string, p SignalPreparation) (*config.Config,
 	if !p.MatchesPairedCollector(dir, c) {
 		return nil, ErrPairedCollector
 	}
-	if _, err := approval.CheckPrivate(c.StatePath(), os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(c.StatePath(), os.ModeDir|0o700); err != nil {
 		return nil, ErrPairedCollector
 	}
 	return c, nil
@@ -202,7 +202,7 @@ func loadPairedRules(c *config.Config, allow func(*config.Config) bool) ([]byte,
 		}
 		// A visible config rename may have been followed by a failed directory flush.
 		// Make the seal durable before consuming the matching stage.
-		if err := approval.FlushDirectory(filepath.Dir(c.Path)); err != nil {
+		if err := statefile.FlushDirectory(filepath.Dir(c.Path)); err != nil {
 			return nil, ErrPairedRulesPending
 		}
 		if err := publishPairedStage(stage, c.RulesPath()); err != nil {
@@ -214,7 +214,7 @@ func loadPairedRules(c *config.Config, allow func(*config.Config) bool) ([]byte,
 }
 
 func cleanPairedStages(dir, pin string) error {
-	if _, err := approval.CheckPrivate(dir, os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
+	if _, err := statefile.CheckPrivate(dir, os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
@@ -231,7 +231,7 @@ func cleanPairedStages(dir, pin string) error {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		if _, err := approval.CheckPrivate(path, 0o600); errors.Is(err, approval.ErrPrivate) || errors.Is(err, os.ErrNotExist) {
+		if _, err := statefile.CheckPrivate(path, 0o600); errors.Is(err, statefile.ErrPrivate) || errors.Is(err, os.ErrNotExist) {
 			continue // leave non-stage objects alone, including symlinks and directories
 		} else if err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
@@ -244,7 +244,7 @@ func cleanPairedStages(dir, pin string) error {
 		removed = true
 	}
 	if removed {
-		cleanupErr = errors.Join(cleanupErr, approval.FlushDirectory(dir))
+		cleanupErr = errors.Join(cleanupErr, statefile.FlushDirectory(dir))
 	}
 	return cleanupErr
 }
@@ -255,10 +255,10 @@ func CheckPairedCollectorSeal(c *config.Config) bool {
 	if c.ManagedSeal == "" {
 		return true
 	}
-	if _, err := approval.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
 		return false
 	}
-	f, err := approval.OpenPrivate(c.Path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(c.Path, os.O_RDONLY)
 	if err != nil {
 		return false
 	}
@@ -282,26 +282,26 @@ func readPairedStage(path, sha string) (string, []byte, error) {
 }
 
 func publishPairedStage(stage, path string) error {
-	if _, err := approval.CheckPrivate(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if _, err := statefile.CheckPrivate(path, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := os.Rename(stage, path); err != nil {
 		return err
 	}
-	return approval.FlushDirectory(filepath.Dir(path))
+	return statefile.FlushDirectory(filepath.Dir(path))
 }
 
 // ReadPairedCollectorRules also supports a retry after rules were published but before config was activated.
 func ReadPairedCollectorRules(dir string) ([]byte, error) {
 	parent := filepath.Dir(PairedCollectorPath(dir))
-	if _, err := approval.CheckPrivate(parent, os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(parent, os.ModeDir|0o700); err != nil {
 		return nil, err
 	}
 	return readCollectorFile(filepath.Join(parent, signalRules))
 }
 
 func readCollectorFile(path string) ([]byte, error) {
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -326,10 +326,10 @@ func WritePairedCollector(dir string, p SignalPreparation, c *config.Config, rul
 	}
 	next := *c
 	next.RulesSHA256 = rulesDigest(rules)
-	if _, err := approval.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Dir(c.Path), os.ModeDir|0o700); err != nil {
 		return err
 	}
-	if err := approval.FlushDirectory(dir); err != nil {
+	if err := statefile.FlushDirectory(dir); err != nil {
 		return err // make the managed directory entry durable before publication
 	}
 	current, err := ReadPairedCollectorRules(dir)
@@ -338,7 +338,7 @@ func WritePairedCollector(dir string, p SignalPreparation, c *config.Config, rul
 	}
 	stage := current == nil || !bytes.Equal(current, rules)
 	if stage {
-		if err := approval.WritePrivate(c.RulesPath()+"."+next.RulesSHA256, rules); err != nil {
+		if err := statefile.WritePrivate(c.RulesPath()+"."+next.RulesSHA256, rules); err != nil {
 			return err
 		}
 	}
@@ -365,5 +365,5 @@ func writePairedCollectorConfig(dir string, p SignalPreparation, c *config.Confi
 	if err != nil {
 		return err
 	}
-	return approval.WritePrivate(c.Path, append([]byte(collectorSealHeader+seal+"\n"), body...))
+	return statefile.WritePrivate(c.Path, append([]byte(collectorSealHeader+seal+"\n"), body...))
 }

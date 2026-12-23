@@ -1,20 +1,20 @@
-// Package approval implements Beacon's local journal and Signal's approval record contract.
-package approval
+// Package statefile holds Beacon's private state files and locks, its IDs and the canonical JSON its records use.
+package statefile
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
-const maxSafeInteger = 1<<53 - 1
+// MaxSafeInteger is the largest integer a JSON number carries exactly.
+const MaxSafeInteger = 1<<53 - 1
 
 // Object holds only JSON values. ParseObject represents numbers as int64, nested objects as Object.
 type Object map[string]any
@@ -22,7 +22,7 @@ type Object map[string]any
 var errJSON = errors.New("invalid contract JSON")
 
 func ParseObject(b []byte) (Object, error) {
-	v, err := parseJSON(b)
+	v, err := ParseValue(b)
 	if o, ok := v.(Object); err == nil && ok {
 		return o, nil
 	}
@@ -37,7 +37,19 @@ func (o *Object) UnmarshalJSON(b []byte) error {
 	return err
 }
 
-func parseJSON(b []byte) (any, error) {
+// UnexpectedKey returns the first key of o, in sorted order, that is not allowed.
+func UnexpectedKey(o Object, allowed ...string) (string, bool) {
+	for _, k := range slices.Sorted(maps.Keys(o)) {
+		if !slices.Contains(allowed, k) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// ParseValue parses one contract JSON value: valid UTF-8 without lone surrogates, numbers within the safe integer
+// range, and nothing after it.
+func ParseValue(b []byte) (any, error) {
 	if !utf8.Valid(b) || !pairedSurrogates(b) {
 		return nil, errJSON
 	}
@@ -130,7 +142,7 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 		switch v := t.(type) {
 		case json.Number:
 			n, err := v.Int64()
-			if err == nil && n >= -maxSafeInteger && n <= maxSafeInteger {
+			if err == nil && n >= -MaxSafeInteger && n <= MaxSafeInteger {
 				return n, nil
 			}
 		case string, bool, nil:
@@ -154,7 +166,7 @@ func appendJSON(b []byte, v any, depth int) ([]byte, error) {
 	case bool:
 		return strconv.AppendBool(b, v), nil
 	case int64:
-		if v >= -maxSafeInteger && v <= maxSafeInteger {
+		if v >= -MaxSafeInteger && v <= MaxSafeInteger {
 			return strconv.AppendInt(b, v, 10), nil
 		}
 	case string:
@@ -230,13 +242,4 @@ func quote(b []byte, s string) []byte {
 		}
 	}
 	return append(b, '"')
-}
-
-func digest(v Object) (string, error) {
-	b, err := Canonical(v)
-	if err != nil {
-		return "", err
-	}
-	d := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(d[:]), nil
 }

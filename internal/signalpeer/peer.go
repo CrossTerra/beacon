@@ -1,4 +1,4 @@
-package approval
+package signalpeer
 
 import (
 	"context"
@@ -6,18 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/CrossTerra/beacon/contracts"
 	"github.com/CrossTerra/beacon/internal/buildinfo"
 	"github.com/CrossTerra/beacon/internal/egress"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const (
@@ -196,7 +200,8 @@ func (p CapabilityPolicy) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, capabilityPolicyKey{}, p)
 }
 
-func capabilityPolicy(ctx context.Context) CapabilityPolicy {
+// PolicyFrom returns the capability policy ctx carries, or the zero policy.
+func PolicyFrom(ctx context.Context) CapabilityPolicy {
 	p, _ := ctx.Value(capabilityPolicyKey{}).(CapabilityPolicy)
 	return p
 }
@@ -217,8 +222,32 @@ func (c SignalCapabilities) AdvertisedFor(feature string) []string {
 	return names
 }
 
+// OriginHost checks a Signal origin and returns its host, with no routes. HTTP is accepted only on a literal
+// loopback IP for fakes.
+func OriginHost(origin string) (egress.Host, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || (origin != u.Scheme+"://"+u.Host) || u.User != nil || strings.HasSuffix(u.Host, ":") ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+		return egress.Host{}, errors.New("invalid Signal origin")
+	}
+	return egress.Host{Address: egress.Address(u)}, nil
+}
+
+// SingleRequestClient sends one request per connection to host and never follows a redirect.
+func SingleRequestClient(host egress.Host) *http.Client {
+	return &http.Client{
+		Transport:     egress.SingleRequestTransport([]string{host.Address}),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// ValidHandle checks a Signal handle without its leading @.
+func ValidHandle(handle string) bool { return actorHandle.MatchString(handle) }
+
+var actorHandle = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
 func CapabilitiesEgress(origin string) (egress.Host, error) {
-	h, err := RecordEgress(origin)
+	h, err := OriginHost(origin)
 	return h.WithRoutes("Signal server capability discovery", []string{"GET " + SignalCapabilitiesPath}), err
 }
 
@@ -231,7 +260,7 @@ func ReadSignalCapabilities(ctx context.Context, origin string, role buildinfo.R
 	if err != nil || authorize == nil {
 		return invalid, ErrCapabilitiesInvalid
 	}
-	client := signalSingleRequestClient(h)
+	client := SingleRequestClient(h)
 	if transport != nil {
 		allowed := []string{h.Address}
 		client.Transport = egress.Guard(allowed, transport(allowed))
@@ -268,18 +297,19 @@ func ReadSignalCapabilities(ctx context.Context, origin string, role buildinfo.R
 	if len(b) > limit {
 		return invalid, ErrCapabilitiesInvalid
 	}
-	return parseSignalCapabilities(b)
+	return ParseCapabilities(b)
 }
 
-func parseSignalCapabilities(b []byte) (SignalCapabilities, error) {
+// ParseCapabilities parses a capabilities reply body.
+func ParseCapabilities(b []byte) (SignalCapabilities, error) {
 	bad := SignalCapabilities{Status: SignalCapabilitiesInvalid}
-	o, err := ParseObject(b)
+	o, err := statefile.ParseObject(b)
 	if err != nil {
 		return bad, ErrCapabilitiesInvalid
 	}
-	sig, _ := o["signal"].(Object)
-	con, _ := o["contracts"].(Object)
-	pin, _ := con["beacon"].(Object)
+	sig, _ := o["signal"].(statefile.Object)
+	con, _ := o["contracts"].(statefile.Object)
+	pin, _ := con["beacon"].(statefile.Object)
 	version, _ := sig["version"].(string)
 	commit, hasCommit := sig["commit"]
 	sha, _ := commit.(string)
@@ -360,7 +390,7 @@ type SignalPeer struct {
 
 // LoadSignalPeer reports only a record for the locally selected origin and person.
 func LoadSignalPeer(dir, origin, person string) (*SignalPeer, error) {
-	f, err := OpenPrivate(filepath.Join(dir, signalPeerFile), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, signalPeerFile), os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +446,7 @@ func CachedRecordedCapabilities(dir, origin, person string) CapabilityGate {
 	return func() SignalCapabilities {
 		mu.Lock()
 		defer mu.Unlock()
-		info, err := CheckPrivate(filepath.Join(dir, signalPeerFile), 0o600)
+		info, err := statefile.CheckPrivate(filepath.Join(dir, signalPeerFile), 0o600)
 		if err != nil {
 			last, caps = nil, SignalCapabilities{}
 		} else if last == nil || !os.SameFile(last, info) || last.ModTime() != info.ModTime() || last.Size() != info.Size() {
@@ -468,7 +498,7 @@ func (e SignalPeerEntry) valid() bool {
 // SaveSignalPeer is called by the instance-lock owner only. Time updates on every
 // check; history records transitions, not periodic repetitions of the same state.
 func SaveSignalPeer(dir, origin, person string, next SignalPeerEntry) error {
-	if _, err := RecordEgress(origin); err != nil || (!ValidID(person, "act") && !(len(person) > 1 && person[0] == '@' && ValidSignalHandle(person[1:]))) {
+	if _, err := OriginHost(origin); err != nil || (!statefile.ValidID(person, "act") && !(len(person) > 1 && person[0] == '@' && ValidHandle(person[1:]))) {
 		return ErrCapabilitiesInvalid
 	}
 	next.Missing = next.SignalCapabilities.Missing()
@@ -495,5 +525,5 @@ func SaveSignalPeer(dir, origin, person string, next SignalPeerEntry) error {
 	if err != nil {
 		return err
 	}
-	return WritePrivate(filepath.Join(dir, signalPeerFile), append(b, '\n'))
+	return statefile.WritePrivate(filepath.Join(dir, signalPeerFile), append(b, '\n'))
 }

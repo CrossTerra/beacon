@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/egress"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
 	"github.com/CrossTerra/beacon/internal/signal"
 	"github.com/CrossTerra/beacon/internal/signal/signaltest"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 	"github.com/CrossTerra/beacon/internal/source"
 )
 
@@ -171,11 +171,11 @@ func TestKnownMissingLeaseCapabilitySkipsHeartbeatWithoutFailure(t *testing.T) {
 	c := &clock{t0}
 	var log bytes.Buffer
 	r, _ := reporter(t, s, c, &log)
-	caps := approval.SignalCapabilities{
-		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+	caps := signalpeer.SignalCapabilities{
+		Status: signalpeer.SignalCapabilitiesKnown, Contracts: &signalpeer.PeerContracts{Formats: []int{signalpeer.NewBeaconBuild("dev", "").Format}},
 		Names: []string{"collector.events"},
 	}
-	r.API.(*signal.Client).CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	r.API.(*signal.Client).CapabilityPolicy.Gate = func() signalpeer.SignalCapabilities { return caps }
 	var rec Record
 	pass := func() {
 		t.Helper()
@@ -211,8 +211,8 @@ func TestHeartbeatDiscoverySupersedesOnlyUnknownRouteBackoff(t *testing.T) {
 	}
 	var log bytes.Buffer
 	r, _ := reporter(t, s, c, &log)
-	var caps approval.SignalCapabilities
-	r.API.(*signal.Client).CapabilityPolicy.Gate = func() approval.SignalCapabilities { return caps }
+	var caps signalpeer.SignalCapabilities
+	r.API.(*signal.Client).CapabilityPolicy.Gate = func() signalpeer.SignalCapabilities { return caps }
 	var rec Record
 	pass := func(advance time.Duration, wantCalls int) {
 		t.Helper()
@@ -227,8 +227,8 @@ func TestHeartbeatDiscoverySupersedesOnlyUnknownRouteBackoff(t *testing.T) {
 	}
 	pass(0, 1) // unknown-list 404
 	pass(time.Minute, 1)
-	caps = approval.SignalCapabilities{
-		Status: approval.SignalCapabilitiesKnown, Contracts: &approval.PeerContracts{Formats: []int{approval.NewBeaconBuild("dev", "").Format}},
+	caps = signalpeer.SignalCapabilities{
+		Status: signalpeer.SignalCapabilitiesKnown, Contracts: &signalpeer.PeerContracts{Formats: []int{signalpeer.NewBeaconBuild("dev", "").Format}},
 		Names: []string{"collector.events", "collector.leases"},
 	}
 	pass(time.Minute, 2) // advertised-route 404

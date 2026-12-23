@@ -1,4 +1,4 @@
-package approval
+package statefile
 
 import (
 	"errors"
@@ -48,14 +48,15 @@ func openPrivateForUID(path string, flags, uid int) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPrivateRegular(int(f.Fd()), uid); err != nil {
+	if err := CheckPrivateRegular(int(f.Fd()), uid); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-func checkPrivateRegular(fd, uid int) error {
+// CheckPrivateRegular checks that an open descriptor is a private regular file owned by uid, with one link.
+func CheckPrivateRegular(fd, uid int) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
@@ -108,7 +109,8 @@ func SyncPrivateFile(f *os.File) error { return syncJournal(f) }
 // in-process registration must notice the journal's lock instead of taking another.
 var heldLocks sync.Map
 
-const instanceLockName = "instance.lock"
+// InstanceLockName is the instance lock's file in the state directory.
+const InstanceLockName = "instance.lock"
 
 // LockInstance holds the same lock future offline setup and migration commands must take. Do not remove the
 // lock file: doing so would allow different processes to lock different inodes at the same path.
@@ -136,7 +138,7 @@ func lockInstance(dir string, flags int, wait InstanceWait) (*OfflineLock, error
 	if err != nil {
 		return nil, err
 	}
-	f, err := OpenPrivate(filepath.Join(dir, instanceLockName), flags)
+	f, err := OpenPrivate(filepath.Join(dir, InstanceLockName), flags)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +208,7 @@ func (l *OfflineLock) Check() error {
 		return ErrLocked
 	}
 	f, err := l.file.Stat()
-	current, pathErr := CheckPrivate(filepath.Join(l.dir, instanceLockName), 0o600)
+	current, pathErr := CheckPrivate(filepath.Join(l.dir, InstanceLockName), 0o600)
 	if err != nil || pathErr != nil || !os.SameFile(f, current) {
 		return ErrLocked
 	}
@@ -236,8 +238,17 @@ func (l *OfflineLock) close(unlock bool) error {
 
 // HoldsInstance reports whether this process already owns the instance lock.
 func HoldsInstance(dir string) bool {
-	_, ok := heldLocks.Load(filepath.Clean(dir))
+	_, ok := HeldInstance(dir)
 	return ok
+}
+
+// HeldInstance returns the instance lock this process owns for dir.
+func HeldInstance(dir string) (*InstanceLock, bool) {
+	l, ok := heldLocks.Load(filepath.Clean(dir))
+	if !ok {
+		return nil, false
+	}
+	return l.(*InstanceLock), true
 }
 
 type InstanceLock struct {
@@ -259,6 +270,17 @@ func (l *InstanceLock) StartReaper(done <-chan struct{}, start func(*os.File) er
 	}
 	l.reaperDone = done
 	return nil
+}
+
+// DuplicateDescriptor duplicates the locked descriptor. The copy keeps the flock, as a forked child's copy does,
+// until it is closed; tests use it to hold the lock past CloseInstance.
+func (l *InstanceLock) DuplicateDescriptor() (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.local.file == nil {
+		return -1, ErrLocked
+	}
+	return unix.FcntlInt(l.local.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 }
 
 // CloseInstance explicitly unlocks unless a reaper still owns the lock. Closing alone in all

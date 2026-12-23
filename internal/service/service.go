@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/source"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const (
@@ -276,10 +276,10 @@ func WritePass(dir string, p Pass) error {
 }
 
 // ReadPass reads the pass record. It is the one reader for pass.json: it opens only a private regular file owned
-// by this user (approval.OpenPrivate), so a FIFO cannot block it and a symlink, hard link or shared file cannot
+// by this user (statefile.OpenPrivate), so a FIFO cannot block it and a symlink, hard link or shared file cannot
 // supply a record. A missing file is os.ErrNotExist. Any other problem is ErrPass, which carries none of the file.
 func ReadPass(dir string) (Pass, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, PassName), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, PassName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return Pass{}, err
 	}

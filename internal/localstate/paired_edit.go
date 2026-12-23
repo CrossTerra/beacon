@@ -9,9 +9,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/seal"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 // The person edits copies of the paired collector's rules and private list (DEC-131). The collector keeps
@@ -41,7 +41,7 @@ type PairedEdit struct {
 // never applied as an empty list or empty rules.
 func ReadPairedEdit(dir string) (PairedEdit, error) {
 	rulesPath, privatePath := PairedEditPaths(dir)
-	if _, err := approval.CheckPrivate(filepath.Dir(rulesPath), os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
+	if _, err := statefile.CheckPrivate(filepath.Dir(rulesPath), os.ModeDir|0o700); errors.Is(err, os.ErrNotExist) {
 		return PairedEdit{}, nil
 	} else if err != nil {
 		return PairedEdit{}, ErrPairedEditPrivate
@@ -65,7 +65,7 @@ func ReadPairedEdit(dir string) (PairedEdit, error) {
 }
 
 func readPairedEditFile(path string) ([]byte, error) {
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(path, os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -121,16 +121,16 @@ func WritePairedEdit(dir string, rules []byte, list seal.OwnerList) error {
 	if err != nil {
 		return err
 	}
-	if _, err := approval.CheckPrivate(filepath.Dir(filepath.Dir(rulesPath)), os.ModeDir|0o700); err != nil {
+	if _, err := statefile.CheckPrivate(filepath.Dir(filepath.Dir(rulesPath)), os.ModeDir|0o700); err != nil {
 		return err
 	}
-	if err := approval.PrivateDir(filepath.Dir(rulesPath)); err != nil {
+	if err := statefile.PrivateDir(filepath.Dir(rulesPath)); err != nil {
 		return ErrPairedEditPrivate
 	}
-	if err := approval.WritePrivate(rulesPath, rules); err != nil {
+	if err := statefile.WritePrivate(rulesPath, rules); err != nil {
 		return err
 	}
-	return approval.WritePrivate(privatePath, private)
+	return statefile.WritePrivate(privatePath, private)
 }
 
 // PairedEditPending reports whether the edited files differ from the applied policy of c. applied reads the applied
@@ -149,7 +149,7 @@ func PairedEditPending(dir string, c *config.Config, applied func() ([]byte, err
 
 // SamePolicy compares exact rules bytes and the private list's entries in order.
 func SamePolicy(rulesA []byte, listA seal.OwnerList, rulesB []byte, listB seal.OwnerList) bool {
-	a, errA := approval.RulesPrivateJSON(listA)
-	b, errB := approval.RulesPrivateJSON(listB)
+	a, errA := listA.CanonicalJSON()
+	b, errB := listB.CanonicalJSON()
 	return errA == nil && errB == nil && bytes.Equal(rulesA, rulesB) && bytes.Equal(a, b)
 }

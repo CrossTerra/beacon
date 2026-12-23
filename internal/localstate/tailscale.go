@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/revieworigin"
 )
 
-const proxy = "http://127.0.0.1:" + approval.ReviewPort
+const proxy = "http://127.0.0.1:" + revieworigin.ReviewPort
 const tailscaleAppCLI = "Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 type TailCommand func(context.Context, ...string) ([]byte, error)
@@ -42,7 +42,7 @@ func tailscaleCommand(ctx context.Context, platform, systemCLI string, args ...s
 	return cmd
 }
 
-func TailOrigin(ctx context.Context, run TailCommand) (approval.Origin, error) {
+func TailOrigin(ctx context.Context, run TailCommand) (revieworigin.Origin, error) {
 	if run == nil {
 		run = Tailscale
 	}
@@ -52,7 +52,7 @@ func TailOrigin(ctx context.Context, run TailCommand) (approval.Origin, error) {
 		if runtime.GOOS == "darwin" {
 			msg += " (use tailscale on PATH, /" + tailscaleAppCLI + ", or ~/" + tailscaleAppCLI + ")"
 		}
-		return approval.Origin{}, errors.New(msg)
+		return revieworigin.Origin{}, errors.New(msg)
 	}
 	var s struct {
 		BackendState string
@@ -64,9 +64,9 @@ func TailOrigin(ctx context.Context, run TailCommand) (approval.Origin, error) {
 		User map[string]struct{ LoginName string }
 	}
 	if json.Unmarshal(b, &s) != nil || s.BackendState != "Running" || s.Self.UserID == 0 || len(s.Self.Tags) != 0 {
-		return approval.Origin{}, errors.New("Tailscale must be connected as a user, not a tagged machine")
+		return revieworigin.Origin{}, errors.New("Tailscale must be connected as a user, not a tagged machine")
 	}
-	return approval.ParseOrigin("https://"+strings.TrimSuffix(s.Self.DNSName, "."), s.User[strconv.FormatUint(s.Self.UserID, 10)].LoginName)
+	return revieworigin.ParseOrigin("https://"+strings.TrimSuffix(s.Self.DNSName, "."), s.User[strconv.FormatUint(s.Self.UserID, 10)].LoginName)
 }
 
 type serveStatus struct {
@@ -92,7 +92,7 @@ func readServe(ctx context.Context, run TailCommand) (serveStatus, error) {
 
 var ErrServeUnreadable = errors.New("could not read Tailscale Serve configuration")
 
-func (s serveStatus) ready(o approval.Origin) (bool, error) {
+func (s serveStatus) ready(o revieworigin.Origin) (bool, error) {
 	host := o.Host() + ":443"
 	if s.AllowFunnel[host] {
 		return false, errors.New("Tailscale Funnel is on for this origin; disable it first")
@@ -129,7 +129,7 @@ func (s serveStatus) ready(o approval.Origin) (bool, error) {
 }
 
 // EnsureServe configures only an unused endpoint and confirms what Tailscale actually installed.
-func EnsureServe(ctx context.Context, o approval.Origin, run TailCommand, confirm func(string) error) error {
+func EnsureServe(ctx context.Context, o revieworigin.Origin, run TailCommand, confirm func(string) error) error {
 	if run == nil {
 		run = Tailscale
 	}
@@ -150,7 +150,7 @@ func EnsureServe(ctx context.Context, o approval.Origin, run TailCommand, confir
 	return CheckServe(ctx, o, run)
 }
 
-func CheckServe(ctx context.Context, o approval.Origin, run TailCommand) error {
+func CheckServe(ctx context.Context, o revieworigin.Origin, run TailCommand) error {
 	if !o.Secure() {
 		return nil
 	}

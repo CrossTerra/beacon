@@ -12,8 +12,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
+	"github.com/CrossTerra/beacon/internal/statefile"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
@@ -50,7 +51,7 @@ func CommitLegacySignalPairing(ctx context.Context, u *vault.SignalPairUpdate, o
 // ReadSignalAssistant opens only the origin/person/actor-bound assistant slot, without
 // falling back to any other key. A prepared installation also needs its journal attachment.
 func ReadSignalAssistant(ctx context.Context, dir, origin, person, actor string) (Secret, error) {
-	if _, err := approval.RecordEgress(origin); err != nil || !approval.ValidID(person, "act") || !approval.ValidID(actor, "act") || person == actor {
+	if _, err := signalpeer.OriginHost(origin); err != nil || !statefile.ValidID(person, "act") || !statefile.ValidID(actor, "act") || person == actor {
 		return Secret{}, vault.ErrConflict
 	}
 	p, err := localstate.LoadSignalPreparation(dir)
@@ -165,7 +166,7 @@ func parseSignalSetup(code Secret) (string, Secret, error) {
 	if err != nil {
 		return "", Secret{}, bad
 	}
-	if fields, err := approval.ParseObject(decoded[:n]); err != nil || len(fields) != 2 {
+	if fields, err := statefile.ParseObject(decoded[:n]); err != nil || len(fields) != 2 {
 		return "", Secret{}, bad
 	}
 	var v struct{ Origin, Key string }
@@ -226,7 +227,7 @@ func (p *SignalPrompts) PairingCode(ctx context.Context) (string, Secret, error)
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(string(b))
 	defer clear(decoded)
-	fields, parseErr := approval.ParseObject(decoded)
+	fields, parseErr := statefile.ParseObject(decoded)
 	if err != nil || parseErr != nil || len(fields) != 2 {
 		return "", Secret{}, bad
 	}

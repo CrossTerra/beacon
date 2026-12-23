@@ -7,8 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const GoogleOAuthOrigin = "https://oauth2.googleapis.com"
@@ -123,7 +124,7 @@ func GoogleCollectorClient(dir, account string, revoking []byte) (string, error)
 // DeleteGoogleActionRead removes only the action read slot and only the value the caller opened.
 // No other slot, including the collector's client and refresh entries, is changed.
 func DeleteGoogleActionRead(dir, account, expected string) error {
-	if !approval.HoldsInstance(dir) || expected == "" {
+	if !statefile.HoldsInstance(dir) || expected == "" {
 		return ErrConflict
 	}
 	key, err := readKeyFile(dir)

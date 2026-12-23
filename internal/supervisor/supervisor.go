@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 type Supervisor struct {
@@ -52,7 +52,7 @@ type pendingReply struct {
 // Open starts the reaper and waits for the previous session's sweep. The service already owns
 // instance.lock. The reaper inherits a duplicate of the *same* locked file description, so no new
 // instance can race its cleanup after service death. No jobs start until StartFixed or PrepareRun.
-func Open(ctx context.Context, dir string, lock *approval.InstanceLock, opts Options) (*Supervisor, error) {
+func Open(ctx context.Context, dir string, lock *statefile.InstanceLock, opts Options) (*Supervisor, error) {
 	self, err := os.Executable()
 	if err != nil || lock == nil || os.Geteuid() == 0 {
 		return nil, ErrReaper
@@ -212,7 +212,7 @@ func validOperationReply(op string, m message) bool {
 	case "stop":
 		return m.PID == 0 && m.RunID == "" && m.Error == ""
 	case "attribute":
-		return m.PID == 0 && (m.RunID == "" || approval.ValidID(m.RunID, "run")) && (m.Error == "" || m.Error == codeAttribute)
+		return m.PID == 0 && (m.RunID == "" || statefile.ValidID(m.RunID, "run")) && (m.Error == "" || m.Error == codeAttribute)
 	default:
 		return false
 	}

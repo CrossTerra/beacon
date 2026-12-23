@@ -11,6 +11,7 @@ import (
 
 	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/CrossTerra/beacon/internal/review"
+	"github.com/CrossTerra/beacon/internal/signalpeer"
 )
 
 const (
@@ -104,7 +105,7 @@ func (p *playbookPoller) releaseFYIs(ctx context.Context) ([]approval.ReleaseFYI
 	inbox, ok := p.inbox()
 	if !ok || ctx.Err() != nil {
 		if name := p.missing(); name != "" {
-			return nil, approval.MissingCapability(name)
+			return nil, signalpeer.MissingCapability(name)
 		}
 		return nil, approval.ErrReleaseFYIs
 	}
@@ -152,7 +153,7 @@ func (p *playbookPoller) refresh(ctx context.Context) error {
 	var inbox approval.PlaybookInbox
 	var err error
 	if name := p.missing(); name != "" {
-		err = approval.MissingCapability(name)
+		err = signalpeer.MissingCapability(name)
 	} else {
 		err = p.connect(ctx, func(client *approval.SignalPlaybook) (err error) {
 			inbox, err = client.Inbox(p.policyContext(ctx))
@@ -315,9 +316,9 @@ func (p *playbookPoller) settings(work context.Context, now func() time.Time) re
 		Capability: func(feature string) string {
 			if feature == approval.PlaybookDispositions {
 				if p.peer == nil {
-					return (approval.SignalCapabilities{}).MissingPlaybookDispositions()
+					return approval.MissingPlaybookDispositions(signalpeer.SignalCapabilities{})
 				}
-				return p.peer.current().MissingPlaybookDispositions()
+				return approval.MissingPlaybookDispositions(p.peer.current())
 			}
 			if p.peer == nil {
 				return ""

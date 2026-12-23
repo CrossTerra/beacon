@@ -105,7 +105,7 @@ The collector snapshot write belongs to `collector.status_snapshot`.
 
 For claims, hash the canonical UTF-8 bytes without a trailing newline. Hash fields use `sha256:`
 then 64 lowercase hexadecimal digits unless noted otherwise. This is the subset implemented by
-[`Canonical` and `ParseObject`](../internal/approval/json.go), not the encoding of every HTTP body:
+[`Canonical` and `ParseObject`](../internal/statefile/json.go), not the encoding of every HTTP body:
 
 - Sort each object's keys lexicographically by **UTF-16 code units**, including nested objects.
   A key that is a prefix sorts first. Array order is preserved. Insert no whitespace around punctuation.

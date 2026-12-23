@@ -15,10 +15,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/CrossTerra/beacon/internal/approval"
 	"github.com/tobischo/gokeepasslib/v3"
 	"github.com/tobischo/gokeepasslib/v3/wrappers"
 	"golang.org/x/sys/unix"
+
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 const (
@@ -80,14 +81,14 @@ func Setup(ctx context.Context, dir string) error {
 }
 
 func KeyStore(dir string) string {
-	if _, err := approval.CheckPrivate(filepath.Join(dir, keyRef), 0o600); err == nil {
+	if _, err := statefile.CheckPrivate(filepath.Join(dir, keyRef), 0o600); err == nil {
 		return "Secret Service"
 	}
 	return filepath.Join(dir, keyName)
 }
 
 func create(ctx context.Context, dir string, saveKey saveSessionKey) error {
-	if err := approval.PrivateDir(dir); err != nil {
+	if err := statefile.PrivateDir(dir); err != nil {
 		return err
 	}
 	lock, err := lockDatabase(dir)
@@ -150,7 +151,7 @@ func create(ctx context.Context, dir string, saveKey saveSessionKey) error {
 func existingVault(dir string) error {
 	var present [3]bool
 	for i, name := range []string{dbName, keyName, keyRef} {
-		if _, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600); err == nil {
+		if _, err := statefile.CheckPrivate(filepath.Join(dir, name), 0o600); err == nil {
 			present[i] = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -455,7 +456,7 @@ var errBaseChanged = errors.New("vault changed before replace")
 // The existing init lock also serializes the final check and publication by Beacon writers.
 // External editors do not participate; keep the on-disk stale-base check as well.
 func lockDatabase(dir string) (*os.File, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, "unattended.init.lock"), os.O_RDWR|os.O_CREATE)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, "unattended.init.lock"), os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +509,7 @@ func checkDatabaseBase(dir string, base [32]byte, initial os.FileInfo) error {
 		return errBaseChanged
 	}
 	// A rename during readDB leaves the file descriptor on the old inode. Check the path again.
-	latest, err := approval.CheckPrivate(filepath.Join(dir, dbName), 0o600)
+	latest, err := statefile.CheckPrivate(filepath.Join(dir, dbName), 0o600)
 	if err != nil || !os.SameFile(info, latest) || info.Size() != latest.Size() || !info.ModTime().Equal(latest.ModTime()) {
 		return errBaseChanged
 	}
@@ -516,7 +517,7 @@ func checkDatabaseBase(dir string, base [32]byte, initial os.FileInfo) error {
 }
 
 func readDB(dir string) ([]byte, os.FileInfo, error) {
-	f, err := approval.OpenPrivate(filepath.Join(dir, dbName), os.O_RDONLY)
+	f, err := statefile.OpenPrivate(filepath.Join(dir, dbName), os.O_RDONLY)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -551,7 +552,7 @@ func readKeyFile(dir string) ([]byte, error) {
 
 func readSmallKey(path string) ([]byte, error) {
 	const limit = 4096
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +657,7 @@ func writeTemp(tmp *os.File, body []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := approval.SyncPrivateFile(tmp); err != nil {
+	if err := statefile.SyncPrivateFile(tmp); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -702,7 +703,7 @@ func replacePrivate(dir, name string, body []byte, check func(string) error, ren
 			return err // the rename may already be durable; do not roll it back
 		}
 	}
-	f, err := approval.OpenPrivate(path, os.O_RDONLY)
+	f, err := statefile.OpenPrivate(path, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -714,5 +715,5 @@ func replacePrivate(dir, name string, body []byte, check func(string) error, ren
 	if !bytes.Equal(written, body) {
 		return ErrConflict
 	}
-	return approval.FlushDirectory(dir)
+	return statefile.FlushDirectory(dir)
 }

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CrossTerra/beacon/internal/approval"
+	"github.com/CrossTerra/beacon/internal/statefile"
 )
 
 func TestSessionBusSocket(t *testing.T) {
@@ -135,7 +135,7 @@ func TestSetupSessionBus(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range []string{keyName, dbName} {
-			if _, err := approval.CheckPrivate(filepath.Join(dir, name), 0o600); err != nil {
+			if _, err := statefile.CheckPrivate(filepath.Join(dir, name), 0o600); err != nil {
 				t.Fatalf("missing or non-private %s: %v", name, err)
 			}
 		}
