@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -15,22 +16,53 @@ import (
 var mcpHiddenNames = []string{"ask_question", "get_answer", "withdraw_question", "get_playbook", "get_routine",
 	"get_instruction_history", "get_runners", "start_session"}
 
-func TestMCPInstructionsOnlyReadAndRecord(t *testing.T) {
-	for _, want := range []string{"get_attention", "get_thread_context", "record_act", "record_event", "get_seal_policy",
-		"Preferences: get_instructions (the person's standing instructions)."} {
-		if !strings.Contains(mcpInstructions, want) {
-			t.Errorf("instructions do not mention %s", want)
+// Beacon's own texts, used only when Signal sends no instructions or is unreachable, name no tool.
+func TestMCPFallbackInstructionsNameNoTool(t *testing.T) {
+	for _, text := range []string{mcpFallbackInstructions, mcpUnavailableInstructions} {
+		if regexp.MustCompile(`[a-z]+_[a-z_]+`).MatchString(text) {
+			t.Errorf("%q names a tool", text)
 		}
 	}
-	lower := strings.ToLower(mcpInstructions)
-	for _, banned := range append([]string{"beacon_", "approv", "propos", "passkey", "delegat", "agent.run", "rules",
-		"subagent", "runner", "playbook", "act for the person"}, mcpHiddenNames...) {
-		if strings.Contains(lower, banned) {
-			t.Errorf("instructions mention %q", banned)
-		}
-	}
-	if regexp.MustCompile(`\bmerg(e|es|ing)\b`).MatchString(lower) || regexp.MustCompile(`\bask(s|ing)?\b`).MatchString(lower) {
-		t.Error("instructions mention merging or asking")
+}
+
+// Signal's initialize reply reaches the app as Signal sent it: Beacon neither replaces its instructions nor adds
+// anything to the result. Only a reply without usable instructions gets Beacon's short fallback.
+func TestMCPPassesSignalInstructionsThrough(t *testing.T) {
+	const signalText = "Start Signal: call get_attention.\n\nWhen to record: after each act, record_act once.\nIt may name ask_question or get_playbook; <b>tags</b> & \"quotes\" and ünïcode stay as sent."
+	for _, tc := range []struct {
+		name         string
+		instructions any // nil: absent
+		want         string
+	}{
+		{"Signal's text", signalText, signalText},
+		{"absent", nil, mcpFallbackInstructions},
+		{"empty", "", mcpFallbackInstructions},
+		{"not text", 42, mcpFallbackInstructions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo": map[string]any{"name": "Signal", "version": "fixture"}}
+			if tc.instructions != nil {
+				result["instructions"] = tc.instructions
+			}
+			s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, _ *http.Request) {
+				must(t, json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result}))
+			})
+			c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+			c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+			var reply struct{ Result map[string]any }
+			must(t, json.Unmarshal([]byte(c.receive(t)), &reply))
+			c.finish(t)
+			want := maps.Clone(result)
+			want["instructions"] = tc.want
+			wantJSON, err := json.Marshal(want)
+			must(t, err)
+			gotJSON, err := json.Marshal(reply.Result)
+			must(t, err)
+			if string(gotJSON) != string(wantJSON) {
+				t.Fatalf("initialize result\n got: %s\nwant: %s", gotJSON, wantJSON)
+			}
+		})
 	}
 }
 
@@ -55,8 +87,8 @@ func TestMCPHidesOverlappingSignalTools(t *testing.T) {
 	for _, item := range value.([]any) {
 		batch = append(batch, approval.Object(item.(map[string]any)))
 	}
-	if len(batch) != 3 || batch[0]["result"].(map[string]any)["instructions"] != mcpInstructions {
-		t.Fatalf("initialize in a batch did not carry Beacon's instructions: %v", batch)
+	if len(batch) != 3 || batch[0]["result"].(map[string]any)["instructions"] != "Call ask_question." {
+		t.Fatalf("initialize in a batch did not carry Signal's instructions: %v", batch)
 	}
 	for _, page := range batch[1:] {
 		var names []string

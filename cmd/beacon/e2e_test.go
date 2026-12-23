@@ -287,8 +287,8 @@ func deliverE2ERecords(t *testing.T, ctx context.Context, env e2eContract, state
 
 const e2eInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Beacon end-to-end"}}}`
 
-// checkE2EAssistantConnection checks what an AI app sees through a fresh `beacon mcp`: Beacon's record-only
-// instructions in place of Signal's, no tool for asking the person or reading the playbook, and a refusal for
+// checkE2EAssistantConnection checks what an AI app sees through a fresh `beacon mcp`: Signal's own
+// instructions, no tool for asking the person or reading the playbook, and a refusal for
 // a hidden tool that never reaches Signal. With Signal stopped, the connection still initializes locally and
 // lists no tools.
 func checkE2EAssistantConnection(t *testing.T, ctx context.Context, state string, online bool) {
@@ -300,8 +300,9 @@ func checkE2EAssistantConnection(t *testing.T, ctx context.Context, state string
 	result, _ := reply["result"].(approval.Object)
 	meta, _ := result["_meta"].(approval.Object)
 	instructions, _ := result["instructions"].(string)
-	if _, local := meta[mcpSignalUnavailable]; local == online || !strings.HasSuffix(instructions, mcpInstructions) || online && instructions != mcpInstructions {
-		t.Fatalf("initialize (online %v) did not carry Beacon's instructions as expected: %v", online, result)
+	if _, local := meta[mcpSignalUnavailable]; local == online || online && (instructions == "" || instructions == mcpUnavailableInstructions) ||
+		!online && instructions != mcpUnavailableInstructions {
+		t.Fatalf("initialize (online %v) did not carry the expected instructions: %v", online, result)
 	}
 	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	reply, err = approval.ParseObject([]byte(c.receive(t)))

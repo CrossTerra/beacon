@@ -112,9 +112,9 @@ still apply; ending a window cannot approve new waits but does not revoke waits 
 an individual wait on the proposal page before dispatch to prevent its write.
 
 Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
-directly or through Signal. Signal also supplies [forwarded tool results](../cmd/beacon/mcp.go); `beacon mcp`
-replaces Signal's initialization instructions with its own record-only text (DEC-140) and offers no proposal
-tool. [`beacon act propose`](../cmd/beacon/act.go) does not set `approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
+directly or through Signal. Signal also supplies [forwarded tool results](../cmd/beacon/mcp.go) and its initialization
+instructions, which `beacon mcp` passes through unchanged (DEC-147); it offers no proposal tool and refuses the
+tools it hides whatever Signal's text says. [`beacon act propose`](../cmd/beacon/act.go) does not set `approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
 can persuade the assistant to leave it off. Set `approval_required: true` when the person must name the
 action personally or the assistant judges it needs individual review. The
 [same socket and dispatch checks](../internal/approval/window_dispatch.go) apply either way. Beacon uses kernel
@@ -336,7 +336,7 @@ or a held request, and check the local journal, verification state or wire at th
 | Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
 | Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
 | Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
-| Window claims, flags and action types in remote data; instructions and tool names from Signal never reach the socket | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
+| Window claims, flags and action types in remote data; Signal's instructions reach the app unchanged, and neither they nor tool names from Signal reach the socket | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
 | An eligible local socket proposal can start under an open window; `approval_required: true` keeps it pending | [`TestSocketWindowGuards`](../internal/actsocket/window_guards_test.go) |
 | MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
 | Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
