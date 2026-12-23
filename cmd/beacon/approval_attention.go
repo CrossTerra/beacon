@@ -73,16 +73,6 @@ func projectRecordDelivery(raw any) approval.Object {
 	return nil
 }
 
-// takeRecordDelivery moves the delivery state out of an attention read, or reports it unavailable.
-func takeRecordDelivery(attention approval.Object) approval.Object {
-	delivery, _ := attention["record_delivery"].(approval.Object)
-	delete(attention, "record_delivery")
-	if delivery == nil {
-		return sessionUnavailable()
-	}
-	return delivery
-}
-
 // The running socket rechecks personal scope on this very connection. Reads
 // never open a vault or infer state from the presence of files on disk.
 func readApprovalAttention(ctx context.Context, dir string, includeRows bool) approval.Object {
@@ -128,7 +118,7 @@ func readApprovalAttention(ctx context.Context, dir string, includeRows bool) ap
 		row, _ := raw.(approval.Object)
 		id, _ := row["proposal_id"].(string)
 		state := row["status"]
-		if (state != "pending" && state != "needs_reapproval") || !validRulesLink(origin, id, row["review_url"]) {
+		if (state != "pending" && state != "needs_reapproval") || !validReviewLink(origin, id, row["review_url"]) {
 			return nil
 		}
 		p := approval.Object{"proposal_id": id, "status": state, "review_url": row["review_url"]}

@@ -155,16 +155,16 @@ func TestActWaitParsesIDsAndFlags(t *testing.T) {
 	}
 }
 
-func TestActGetReturnsWhatActionStatusReturns(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
-	own, foreign := addMCPRun(t, j, ""), addMCPRun(t, j, mcpTestRun)
+func TestActGetReturnsTheProjectedStatus(t *testing.T) {
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	own, foreign := addActRun(t, j, ""), addActRun(t, j, actTestRun)
 	got := runActCLI(t, dir, "get", own.ID)
-	single := callMCPAction(t.Context(), dir, mcpActionStatus, "fixture", approval.Object{"proposal_id": own.ID})
+	single := socketStatus(t, dir, own.ID)
 	if got.code != 0 || !reflect.DeepEqual(asJSON(t, got.out), asJSON(t, single)) || got.out["runner_id"] != own.RunnerID {
 		t.Fatalf("get: exit %d %s\nwant %v", got.code, got.raw, single)
 	}
-	// A refusal is the same JSON the MCP tool returns, with its message, in get and in a wait entry.
-	refusal := callMCPAction(t.Context(), dir, mcpActionStatus, "fixture", approval.Object{"proposal_id": foreign.ID})
+	// A refusal is the projected refusal, with its message, in get and in a wait entry.
+	refusal := socketStatus(t, dir, foreign.ID)
 	got = runActCLI(t, dir, "get", foreign.ID)
 	if got.code != 1 || got.out["error"] != "not_found" || got.out["message"] == nil || !reflect.DeepEqual(asJSON(t, got.out), asJSON(t, refusal)) {
 		t.Fatalf("another run's proposal: exit %d %s\nwant %v", got.code, got.raw, refusal)
@@ -181,11 +181,11 @@ func TestActGetReturnsWhatActionStatusReturns(t *testing.T) {
 }
 
 func TestActWaitChecksOwnershipPerID(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
-	own, foreign := addMCPRun(t, j, ""), addMCPRun(t, j, mcpTestRun)
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	own, foreign := addActRun(t, j, ""), addActRun(t, j, actTestRun)
 	got := runActCLI(t, dir, "wait", foreign.ID, own.ID+"@1", "--timeout", "1")
 	entries := waitEntries(t, got)
-	single := callMCPAction(t.Context(), dir, mcpActionStatus, "fixture", approval.Object{"proposal_id": own.ID})
+	single := socketStatus(t, dir, own.ID)
 	single["ended"] = false
 	if got.code != actWaitTimedOut || got.out["result"] != "timeout" || len(entries) != 2 ||
 		entries[0]["proposal_id"] != foreign.ID || entries[0]["error"] != "not_found" || entries[0]["status"] != nil ||
@@ -200,13 +200,13 @@ func TestActWaitChecksOwnershipPerID(t *testing.T) {
 }
 
 func TestActWaitKeepsSupervisedScope(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules},
-		Attribute: func(int) (string, error) { return mcpTestRun, nil }})
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run, approval.Rules},
+		Attribute: func(int) (string, error) { return actTestRun, nil }})
 	rules, err := j.Add(approval.Request{Type: approval.Rules, Agent: "fixture", Reason: "fixture", Params: approval.Object{
 		"base": strings.Repeat("a", 64), "rules": "rules: []\n", "private": "{}",
-	}}, approval.PeerLabel{RunID: mcpTestRun}, signalSetupTime)
+	}}, approval.PeerLabel{RunID: actTestRun}, signalSetupTime)
 	must(t, err)
-	own, shared := addMCPRun(t, j, mcpTestRun), addMCPRun(t, j, "")
+	own, shared := addActRun(t, j, actTestRun), addActRun(t, j, "")
 	got := runActCLI(t, dir, "wait", rules.ID, shared.ID, own.ID, "--until", "ended", "--timeout", "1")
 	entries := waitEntries(t, got)
 	if got.code != actWaitTimedOut || entries[0]["error"] != "forbidden" || entries[0]["proposal_id"] != rules.ID ||
@@ -219,9 +219,9 @@ func TestActWaitKeepsSupervisedScope(t *testing.T) {
 }
 
 func TestActWaitUntilEndedOutlastsTheRunsStart(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
 	at := signalSetupTime
-	other, run := addMCPRun(t, j, ""), addMCPRun(t, j, "")
+	other, run := addActRun(t, j, ""), addActRun(t, j, "")
 	done := make(chan actCLIResult, 1)
 	go func() {
 		done <- execActCLI(t, dir, "wait", other.ID+"@1", run.ID+"@1", "--until", "ended", "--timeout", "120")
@@ -265,13 +265,13 @@ func TestActWaitUntilEndedOutlastsTheRunsStart(t *testing.T) {
 }
 
 func TestActWaitUntilEndedForActionsWithoutARun(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.PRCreate, approval.Run}})
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.PRCreate, approval.Run}})
 	at := signalSetupTime
 	p, err := j.Add(approval.Request{Type: approval.PRCreate, Agent: "fixture", Reason: "fixture", Params: approval.Object{
 		"repo": "acme/project", "head": "topic", "head_sha": strings.Repeat("a", 40), "base": "main", "title": "draft title", "body": "draft body", "draft": true,
 	}}, approval.PeerLabel{}, at)
 	must(t, err)
-	pending := addMCPRun(t, j, "")
+	pending := addActRun(t, j, "")
 	if got := runActCLI(t, dir, "wait", p.ID, pending.ID, "--until", "ended", "--timeout", "1"); got.code != actWaitTimedOut || got.out["result"] != "timeout" {
 		t.Fatalf("a pending PR ended the wait: exit %d %s", got.code, got.raw)
 	}
@@ -296,8 +296,8 @@ func TestActWaitUntilEndedForActionsWithoutARun(t *testing.T) {
 }
 
 func TestActWaitTimesOutWithItsOwnExitStatus(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
-	p := addMCPRun(t, j, "")
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Run}})
+	p := addActRun(t, j, "")
 	for _, until := range []string{"changed", "ended"} {
 		start := time.Now()
 		got := runActCLI(t, dir, "wait", p.ID+"@1", "--until", until, "--timeout", "2")
@@ -315,7 +315,7 @@ func TestActWaitTimesOutWithItsOwnExitStatus(t *testing.T) {
 }
 
 func TestActWaitUntilEndedStopsAtABlockedMerge(t *testing.T) {
-	dir, j, _ := mcpActFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Merge, approval.PRCreate}})
+	dir, j, _ := actFixture(t, actsocket.Options{Enabled: []approval.Action{approval.Merge, approval.PRCreate}})
 	at := signalSetupTime
 	merge := func(number int64) approval.Proposal {
 		p, err := j.Add(approval.Request{Type: approval.Merge, Agent: "fixture", Reason: "fixture", Params: approval.Object{
@@ -379,7 +379,7 @@ func TestActWaitUntilEndedStopsAtABlockedMerge(t *testing.T) {
 func fakeActSocket(t *testing.T, handle func(n int, frame string) (string, time.Duration)) (string, func()) {
 	t.Helper()
 	dir := previewTemp(t)
-	mcpReviewSettings(t, dir)
+	actReviewSettings(t, dir)
 	run := filepath.Join(dir, "run")
 	must(t, os.MkdirAll(run, 0o700))
 	path := filepath.Join(run, "act.sock")

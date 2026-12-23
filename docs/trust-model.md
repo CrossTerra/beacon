@@ -112,10 +112,9 @@ still apply; ending a window cannot approve new waits but does not revoke waits 
 an individual wait on the proposal page before dispatch to prevent its write.
 
 Slack messages, PR descriptions, email, documents and run reports can all steer an assistant, whether read
-directly or through Signal. Signal also supplies [MCP initialization instructions](../cmd/beacon/mcp_rules.go),
-[forwarded tool results](../cmd/beacon/mcp.go) and the [`start_session` playbook](../cmd/beacon/mcp_session.go).
-Neither [`beacon_act_propose`](../cmd/beacon/mcp_act.go) nor [`beacon act propose`](../cmd/beacon/act.go) sets
-`approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
+directly or through Signal. Signal also supplies [forwarded tool results](../cmd/beacon/mcp.go); `beacon mcp`
+replaces Signal's initialization instructions with its own record-only text (DEC-140) and offers no proposal
+tool. [`beacon act propose`](../cmd/beacon/act.go) does not set `approval_required` by default. Signal data cannot itself set or clear that flag in a local proposal, but it
 can persuade the assistant to leave it off. Set `approval_required: true` when the person must name the
 action personally or the assistant judges it needs individual review. The
 [same socket and dispatch checks](../internal/approval/window_dispatch.go) apply either way. Beacon uses kernel
@@ -187,18 +186,16 @@ the person before saving, and no collector configuration or rules are supplied b
 
 A compromised Signal can withhold data, delay or refuse delivery, misreport [receipts](../internal/approval/delivery.go),
 or supply misleading text. Review escapes and labels [question text](../internal/review/templates/home.html) and
-[playbook drafts](../internal/review/templates/playbook.html) as untrusted. The session playbook is different:
-a fabricated release can reach the assistant as instructions, including in a supervised run that calls
-`start_session`. Beacon checks the shape, release identifiers, names, hash format and size limits, not whether
-Signal's hashes match the text or an owner confirmed the release ([playbook reader](../cmd/beacon/mcp_playbook.go)).
+[playbook drafts](../internal/review/templates/playbook.html) as untrusted. `beacon mcp` hides Signal's playbook,
+standing instruction and question tools and refuses calls to them, so it serves no released playbook to an assistant.
 
 Signal receives the collector's projected data, including sealed parts over TLS. It can also receive
 [approval records and runner reports](../internal/approval/records.go) when record delivery is configured, and
 whatever data the assistant puts in [forwarded tool requests](../cmd/beacon/mcp.go), without a collector rules filter.
 **Beacon sets forwarded MCP annotations locally.** A fixed, exact-name list of known Signal reads gets
 `readOnlyHint: true`; every other Signal tool is marked non-read-only and potentially destructive. Beacon drops
-upstream idempotence and open-world claims. Local tools keep their own annotations. See the
-[forwarding policy](../cmd/beacon/mcp_rules.go) and [fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
+upstream idempotence and open-world claims. See the [forwarding policy](../cmd/beacon/mcp_catalog.go) and
+[fake-Signal discovery tests](../cmd/beacon/mcp_discovery_test.go).
 
 ### Review loops: Git, worktrees and restarts
 
@@ -332,13 +329,12 @@ or a held request, and check the local journal, verification state or wire at th
 | Forged review manifests and FYI restore bindings, wrong queue person, and instruction-like text in drafts, questions, FYIs and titles | [`TestHostileSignalReviewData`](../internal/review/hostile_signal_test.go) |
 | Local confirmation expiry before or during verification, and the use of local time rather than upstream timestamps in the outbound claim | [`TestHostileSignalClaimFreshness`](../internal/review/hostile_signal_test.go), [`TestServiceReviewAndConfirmPlaybook/CreatedWithForeignTimestamps`](../internal/approvalserve/playbook_test.go) |
 | Cross-host redirects from the playbook client and display-only runner reports | [`TestHostileSignalRedirect`, `TestHostileSignalRunnerReportText`](../internal/review/hostile_signal_test.go) |
-| Window claims, flags and action types in remote data; exact MCP egress and assistant-selected approval flags | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
+| Window claims, flags and action types in remote data; instructions and tool names from Signal never reach the socket | [`TestHostileSignalMCPHasNoSocketAuthority`](../cmd/beacon/hostile_signal_test.go) |
 | An eligible local socket proposal can start under an open window; `approval_required: true` keeps it pending | [`TestSocketWindowGuards`](../internal/actsocket/window_guards_test.go) |
 | MCP replies containing both a result and an error | [`TestMCPSanitizesCatalogsAndRejectsMixedReplies`](../cmd/beacon/mcp_discovery_test.go) |
 | Questions, playbook and rules outside window authority | [`TestHostileSignalQuestionInWindow`](../internal/review/question_answer_test.go), [`TestHostileSignalPlaybookInWindow`](../internal/review/hostile_signal_test.go), [`TestHostileSignalRulesInWindow`](../internal/approval/rules_test.go) |
 | Draft decisions outside window authority, changed drafts, wrong person and unsent decisions | [`TestDecisionsNeverCoveredByApproveAll`](../internal/review/playbook_decision_test.go), [`TestPlaybookDecisionService`, `TestPlaybookOwnDraftPollDropsFailedSnapshot`](../internal/approvalserve/playbook_decision_test.go) |
-| Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go), [`TestMCPPlaybookCacheAfterRefusal`](../cmd/beacon/mcp_playbook_test.go) |
-| A false server report about the running Beacon build | [`TestHostileSignalCannotSetLocalBeaconStatus`](../cmd/beacon/mcp_system_status_test.go) |
+| Wrong identity, false authorization failures, and pairing replies inconsistent with local pins | [`TestHostileSignalPairingIdentity`, `TestHostileSignalForgedPairing`, `TestHostileSignalFalse401`](../cmd/beacon/hostile_signal_test.go) |
 | Dropped or added personal restrictions do not broaden collector projection or egress | [`TestHostileSignalRestrictions`](../internal/runner/hostile_signal_test.go) |
 
 The malformed and oversized fixtures exercise draft reads, not every reply parser. The redirect fixture tests
@@ -346,12 +342,9 @@ the playbook client's end-to-end egress: its single-request transport is a secon
 isolate the HTTP client's redirect callback.
 
 Beacon cannot prove what Signal stores, publishes, or shows other readers. Signal can publish a release Beacon
-never approved or misreport the outcome of a claim Beacon actually sent. The released playbook served by
-`start_session` is advice for the assistant, not local authority; it is not verified like a draft in review.
-The server can also fabricate or misreport a draft decision or misstate which drafts are yours. Beacon binds
+never approved or misreport the outcome of a claim Beacon actually sent. The server can also fabricate or misreport a draft decision or misstate which drafts are yours. Beacon binds
 only what it showed, and none of these decisions gives it local authority.
-Signal replies cannot widen the collector's projection or cause Beacon to forward a local proposal. The session
-reads use bounded selectors, including the handle returned by Signal for the open-asks search. Collector rules
+Signal replies cannot widen the collector's projection or cause Beacon to forward a local proposal. Collector rules
 govern collected items, not approval records or the assistant's own forwarded tool arguments.
 Even for collector items, Beacon cannot verify enforcement of a restriction Signal reports. See [Known limits](#known-limits).
 
@@ -484,45 +477,8 @@ that receipt with metadata without opening a config that might still contain a p
 alone is not a finding. Claude Code and OpenCode use native app commands and their MCP entries are not checked. Doctor does not
 establish that an app can use Signal, and never uses a receipt for authorization.
 
-Local rules discovery can fall back when Signal is unreachable or refuses. The local-only handshake does not
+Discovery can fall back to a local-only handshake with no tools when Signal is unreachable or refuses. It does not
 authorize `beacon connect` to write an app entry or permit any request to bypass Signal verification.
-
-`start_session` and `get_routine` request what Signal reports as released playbook text through the verified assistant
-connection. Signal decides role visibility and resolves document overrides. Beacon never reads playbook text
-from a checkout or requests drafts for these tools. Checkout paths, worktree roots, model IDs and the playbook text are visible to
-the local MCP client, which may pass them to its model provider. Search, queue and projects request metadata
-without opening sealed text, and the digest omits runner reports, questions and pending instruction proposals.
-The action discovery socket attributes the caller and reports its scoped handler inventory. Supervised runs
-receive only the playbook and their inventory; unknown scope also withholds the personal digest and says so with
-the fixed reason `scope_unknown`, which carries no personal data.
-The personal digest includes local diagnostic metadata only: instance responsiveness, startup pairing origin and
-handle, configured source names and local coverage status and timestamps, and a count of waiting restriction
-confirmations, not the stems. It also includes the local count waiting on a passkey, the oldest proposal's age and
-the live window deadline if open. `now.beacon.record_delivery` says whether ordered record delivery is stopped and,
-if so, the blocked record's fixed Signal record type, its action type, how delivery stopped (a server refusal by HTTP
-status class, a local stop, or unknown) and when, not its content,
-IDs or the refusal text. `now.beacon.held` counts the local hold queue by source name and fixed reason code from
-the collector's last pass record, without keys, rule names or item content. Its runs section lists Beacon's own runs from the local journal (running, or
-ended in the last 24 hours, at most 10): runner IDs, proposal IDs, checkout names, model IDs, fixed states and
-start and end times. Checkout names and model IDs are already shown to the client in the machine inventory. Run
-prompts, reports, error text, paths and OpenCode session IDs are not included. The socket's `recent-runs` read that
-supplies them refuses peers attributed to supervised runs and writes nothing. These checks do not open a vault or
-contact a provider or Signal.
-
-`get_system_status` is local, takes no selector and withholds the view without verified personal scope.
-It makes one bounded read through the verified assistant connection when available. The bounded server report
-appears under `signal_view`. Server-reported builds and formats are observations under `signal`, inform the format
-comparison under `mismatch`, and can appear in compact form under `now.beacon.system`. They cannot set Beacon's
-local build, receipt check or coverage. Local playbook information is release provenance from the binding's
-cache, not playbook text. The live socket verifies personal scope on the approval-status read itself. It returns
-only pending proposal IDs, lifecycle statuses, passkey-wait markers, canonical review URLs, counts, age and window
-metadata. The tool may truncate the proposal list to preserve the other diagnostics; it marks truncation and
-keeps the complete waiting count and oldest age. It does not include proposal contents, credentials, review
-sessions, local rules, journal history or configured paths. The underlying socket read is available to any
-admitted same-user peer not attributed to a supervised run. It lists all pending review IDs, so their randomness
-does not prevent discovery. Such a peer
-can withdraw a listed proposal in the shared unattributed scope, but cannot withdraw proposals owned by a
-supervised run or approve any proposal. Individual action status keeps the existing proposal ownership checks.
 
 Approval desktop notices release only counts, fixed action type names and fixed Beacon wording to the local
 desktop. They never carry draft text, repository or account names, claimed reasons, IDs, bearer links, or details
@@ -530,28 +486,14 @@ from providers. macOS uses a fixed AppleScript program with a text argument; Lin
 a single local notification bus. A supported click opens only the configured review list, without a sign-in code.
 No notice signs anyone in, grants or extends approval, or sends a record to Signal.
 
-Beacon atomically stores the last playbook snapshot and previously served routines for that release in private
-plaintext state, bound to the locally checked Signal origin, person ID and assistant actor. This cache is not
-protection against same-user tampering. Only an unreachable Signal allows fallback, not an authorization refusal
-or malformed reply. A transport HTTP 401 from Signal or an assistant identity mismatch confirmed by verification
-evicts the pairing's cache; per-tool errors do not. A private generation marker prevents an earlier in-flight
-read from restoring it. Beacon rechecks the binding, hashes' format, names and byte
-budgets before serving cached content. Offline content is marked stale: it cannot reflect changes in membership
-or releases that Beacon has not read. A successful live read refreshes the cache when it can be written.
-
 Owner release FYIs come from the same memory-only poll as the draft asks in Needs you. The review service uses
 the bound approval-app key for the queue with `text=false` and checks the returned person ID; Signal checks
 active v2 pairing and access. The signed-in FYI page and same-user socket read only the bounded FYI summaries
 from that snapshot, without another upstream request or marking anything read. The socket refuses supervised peers.
-The read tools use `playbook-inbox`, which accepts only `op` and takes no origin or person selector.
-FYI-first `start_session` uses `playbook-session-fyis`, which accepts only `op`, `signal_origin`, and `person_id`;
-those pins must match the service's pairing, including for an administrator-made collector whose app and
-assistant slots were checked at startup. A failed poll drops the
-snapshot, and FYIs are never served from the on-disk release cache. Beacon checks the browser session under a
+The socket's `playbook-inbox` read accepts only `op` and takes no origin or person selector. A failed poll drops
+the snapshot. Beacon checks the browser session under a
 read lease both before reading FYI summaries or draft previews and before rendering their contents. It releases the lease during
 the read so sign-in and sign-out can proceed.
-The session tools do not write to Signal or add approval authority. This does not sandbox the runner or change
-ordinary Signal forwarding.
 
 ## What crosses the boundary
 
@@ -571,9 +513,6 @@ ordinary Signal forwarding.
 | `beacon setup apply-signal`: the same read-only Signal verification under the offline instance lock | Private nonsecret preparation and two bound vault entries; the preparation contains no keys, relay identities or journal records |
 | `beacon setup --pair`: a bodyless `GET /api/capabilities` and, if compatible or unknown, one `POST /api/beacon/pair` with the pairing bearer and requested role names, only after the origin is pinned or confirmed; the returned role keys go back to Signal only for verification reads | A single encrypted commit of the role-bound credentials after person confirmation; no secrets in the journal or logs. An existing legacy collector key is not sent or replaced by pairing |
 | The service sends only the bound approval-app bearer (or the configured collector bearer if there is no app role) to `GET /api/capabilities` at the configured origin. | A private bound diagnostic history contains only checked times, build and contract metadata, decided capability names and fixed mismatch diagnostics. |
-| `beacon mcp` rules tools (DEC-62) return rules YAML, an opaque base, pin status, policy summaries and widening warnings, email-text setting and scoped review links and statuses. The socket refuses peers attributed to supervised runs. Other same-user peers share the unattributed scope; it is not app authentication. | No private entries or counts are returned to the assistant or socket peer. An assistant can submit explicit edits using entries supplied by the owner; intake checks the size before deduplication or removals and does not test whether the resulting list is empty. The tool does not send calls, replies or proposals to Signal. A mismatched pin withholds unverified policy. |
-| `beacon mcp` action tools (DEC-74, DEC-78) list the schemas for actions available to the socket peer, queue proposals, and read scoped lifecycle metadata, including a runner ID and the locally recorded finish or failure if known. A batched status read returns, for each ID, exactly what a single read returns to that caller, so it reveals nothing more. The initialize client name is a display claim only. Proposals follow the same approval rules as CLI proposals; `approval_required: true` opts out of batches and windows. Rules edits use the protected MCP format above. | The status tool does not return proposal content, runner reports or OpenCode session IDs. It does not check delivery to Signal. No new credential, browser session or approval operation is exposed. |
-| `beacon_pr_status` sends the validated repository, PR number, observed SHA and pagination selectors only to the configured GitHub API origin using the bound unattended action read token. The app receives a validated SHA and fixed gate states and reasons; Signal receives nothing. The socket refuses peers attributed to supervised runs. | Check names, PR and review text, comment contents, logins, and provider error text are not returned. The read does not open the write vault, grant approval, or queue anything. |
 | Opted-in deferred merge records add the pinned deadline and fixed gate reasons on the existing GitHub PR subject. Local action status exposes the deadline, lifecycle, fixed reasons and any confirmed native merge ID to the same scoped caller. | Without the opt-in the entire deferred lifecycle stays local. No credential, check name, review text, comment or provider error text enters these records. |
 | Requests to the source APIs, made with your credentials, including on a dry run, and to Google's token endpoint | The review queue, the outbox (the stored decision keeps listed fields and the event title, not an unlisted body), the cursors, the seed file, classifier input and output |
 | The owner's passkey-signed-in review page shows a paired rules proposal's exact private-list additions and removals, before and after counts, and exact parameters. A socket-minted `beacon open` session cannot view, resolve or run read-back for a rules proposal. | `beacon.rules` proposals, private lists, passkey decisions and outcomes are not queued for Signal delivery; the feed shows no policy contents, counts, claimed reasons or failure details. |
@@ -1183,11 +1122,6 @@ ordinary Signal forwarding.
   assertion was used, as before; nothing is approved or saved. Either way the refusal links to start the review
   again, with a fresh passkey prompt, and an inline Needs you review is replaced by its **Review again** control
   ([tests](../internal/review/dispatcher_busy_test.go)).
-- **Signal can fabricate session instructions.** [`start_session`](../cmd/beacon/mcp_session.go) serves the
-  playbook even to supervised runs that call it. The [playbook reader](../cmd/beacon/mcp_playbook.go) checks
-  names, sizes, release and scope metadata, and hash format, but doesn't check Signal's hashes against the text
-  or require proof of owner confirmation. Its `served_sha256` hashes what Beacon returned; it does not prove
-  who approved it. A fabricated release can steer an already approved, unsandboxed run.
 - **Signal can lie about personal restrictions.** Local confirmation is consent, not proof. After the person
   confirms a stem, a false restriction report can still make Beacon send rule-permitted personal bodies.
 - **Not all data sent to Signal passes through collector rules.** When delivery is configured, Signal gets
@@ -1281,7 +1215,7 @@ ordinary Signal forwarding.
   that collect yields it. It does not re-read timeline history. An entry with a recorded `409`, or one Signal
   accepted, is not sent again.
 - **The hold queue holds content at rest.** Held items are stored in full in the state directory (`0600`). Nothing
-  releases or removes them until Phase 5 adds review; status, **Needs you** and `now.beacon.held` show only counts.
+  releases or removes them until Phase 5 adds review; status and **Needs you** show only counts.
 - **A public channel's messages, with a rule that lists `body`, go to everyone who reads Signal.** Slack channel
   messages (`channel_message`) and review requests in the channels Beacon reads are recorded so agents need not scan
   Slack. A rule that sends a public channel's `body` plain, as the starter rules do, sends text the whole company can

@@ -1,6 +1,6 @@
 # Configuration
 
-For the MCP session playbook and machine inventory, see [agent runs and checkouts](go-approvals.md#session-playbook).
+For agent run settings, see [agent runs and checkouts](go-approvals.md#agent-runs-and-checkouts).
 
 The collector reads one YAML file. It holds no secrets: credentials are in the unattended vault. Unknown keys are errors.
 

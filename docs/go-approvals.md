@@ -216,12 +216,12 @@ the failure instead of success.
 
 ### Check a pull request before proposing a merge
 
-Call [`beacon_pr_status`](commands.md#beacon-mcp) with `{repo, number}`. It uses the running review service's
-configured GitHub action read token, with no passkey, write token or Signal call. The token must be able to read
-check runs, commit statuses, pull request reviews and GraphQL review threads. This read-only tool does not
+The socket's `pr-status` request (`{"op":"pr-status","repo","number"}`) reads the gates. It uses the running review
+service's configured GitHub action read token, with no passkey, write token or Signal call. The token must be able to read
+check runs, commit statuses, pull request reviews and GraphQL review threads. This read-only request does not
 use the Actions-run fallback available during merge approval and execution.
 
-The tool returns a `head_sha` when it can identify the PR, a verdict, and gates with `state` (`pass`, `pending`,
+It returns a `head_sha` when it can identify the PR, a verdict, and gates with `state` (`pass`, `pending`,
 or `fail`) and a fixed `reason` code. Compare `head_sha` with the exact reviewed commit before proposing a
 merge; Beacon cannot tell which commit you reviewed. The verdict is `ready` only if every gate passes:
 
@@ -360,7 +360,7 @@ Beacon syncs the one-shot claim before
 the single `PUT`, which includes the exact pinned head SHA and approved method. A refused merge is never retried;
 a lost or unclear receipt only permits the usual read-back. Neither passing gates nor a session replaces approval.
 
-The proposal detail and `beacon_action_status` show the deadline, latest evaluated gate reasons, and status:
+The proposal detail and `beacon act get` show the deadline, latest evaluated gate reasons, and status:
 `waiting`, `blocked`, `expired` (deadline passed), `failed` (including refusals), or `executed` (confirmed merged).
 For write-token Bugbot evidence they also show `bugbot_evidence: write_token_check_runs`, `waiting_reason:
 bugbot_pending` while no completed Bugbot run has been read, and the stop reason `bugbot_not_successful`.
@@ -659,8 +659,8 @@ before launch and refuses a symlink or unsafe component that appeared after load
 
 If you deliver records to Signal, enable variants only after Signal's approval-record schema supports them.
 Otherwise Signal refuses a record containing a variant, and Beacon stops ordered delivery of every later
-record, including merges and posts. `beacon status`, `beacon doctor` (`record_delivery_blocked`),
-`now.beacon.record_delivery` and **Needs you** then show the blocked record's type, how and when delivery stopped.
+record, including merges and posts. `beacon status`, `beacon doctor` (`record_delivery_blocked`)
+and **Needs you** then show the blocked record's type, how and when delivery stopped.
 A field refusal does not by itself show that Signal lacks support, so check the cause as described in
 [Blocked record delivery](assistant-setup.md#blocked-record-delivery). After updating Signal, run
 `beacon act resume-delivery`; later records cannot be sent until Signal accepts the blocked record.
@@ -707,47 +707,6 @@ without it Beacon looks for `git` on the service's `PATH`, then in `/opt/homebre
 `/usr/bin`, with the same ownership and write checks as OpenCode at settings load and before each use. Missing or
 unsafe Git disables only review loops. `active_loops` (integer 1–5, default 3) limits the loops that are running or
 need reapproval ([configuration](configuration.md#review-loop-settings)).
-
-### Session playbook
-
-Beacon reads the released playbook from Signal, not from a checkout. `start_session` fits both visible cores and
-released rules in one 4,300-byte JSON string slot and includes an index of named documents. `get_routine` pins
-the current Signal manifests it reads for the lookup and returns the scope that supplied the document.
-`release` and `manifest_sha256` come from Signal (and `role` identifies the visible overlay in a session).
-`served_sha256` is `sha256:` followed by lowercase hex. For a routine, hash the UTF-8 bytes of the returned
-`text` after truncation, without JSON quotes. For a session, hash the UTF-8 bytes of Go `encoding/json.Marshal`
-applied to this object, with no whitespace or final newline:
-
-- `core`: exactly the returned core string after truncation.
-- `routines`: exactly the returned index array, in its served order (ascending name), after removing `core` and
-  clipping to budget. Each row contains only `name`, `scope`, `summary`, and `title`.
-
-Marshal sorts the keys lexicographically in both the outer and row objects. It uses short JSON escapes for
-quotes, backslashes, tab, newline, carriage return, backspace and form feed; other U+0000–U+001F controls and
-`<`, `>`, `&`, U+2028 and U+2029 use lowercase `\u` escapes (for example `\u003c`). Other Unicode is emitted as
-UTF-8, not ASCII escapes. Provenance, release and role metadata, and truncation flags are not hashed. For example:
-
-```json
-{"core":"Read \u003cA\u003e \u0026 B\n\u2028","routines":[{"name":"find-work","scope":"org","summary":"Open \"queue\"","title":"Café"}]}
-```
-
-That single line, without its newline, hashes to `sha256:52b3cc00df3f4e57dc6efa9c231b2b30f89021bb6e2ced76708257cc4623d96c`.
-An unpublished playbook has no text to hash and omits `served_sha256`. Only when Signal cannot be reached,
-Beacon may serve its last cached release (`source: "cache"`, `stale: true`) and any previously fetched routines for it.
-If the playbook cannot be read, `start_session` still returns the other sections allowed for that caller.
-In a personal session, it also exposes configured checkout names, paths, optional worktree roots, and model IDs
-to the connected AI app. These are machine facts, not an approval or a guarantee the service loaded the same settings.
-Its `now.runs` lists this journal's agent runs that are still running or ended in the last 24 hours, with IDs,
-checkout, model, state and times only ([details](commands.md#beacon-mcp)).
-Beacon-supervised runs receive only the playbook and their scoped handler types. When the service cannot confirm
-the caller's scope, the personal sections are withheld and marked `scope_unknown`.
-
-When the release Beacon serves includes the engineering role, the playbook section also has
-`read_before_delegating`: the names, in this order, of whichever of `delegate`, `builder-limits`, `review` and
-`merge` exist in that release (an empty list if none do). The names come from the validated release documents, not the clipped index, and
-carry no routine text; read each with `get_routine`. The list counts inside the playbook's 5,850-byte budget. If it
-does not fit, it is left out and the playbook says `read_before_delegating_truncated: true`. It is not part of
-`served_sha256`.
 
 ### Run proposals
 
@@ -834,7 +793,7 @@ the review page links to it.
 When review, the approve-all sheet or standing approve-all preflight finds a final refusal for a pending run,
 Beacon closes the proposal with the terminal status `refused` and the code, instead of leaving it waiting on a
 passkey: approving cannot help. Nothing was approved or attempted. The proposer sees `status: "refused"` and
-`refusal` in `beacon act get`, `beacon act wait` (which treats it as ended) and `beacon_action_status`.
+`refusal` in `beacon act get` and `beacon act wait` (which treats it as ended).
 Configured delivery sends it like other terminal outcomes, as
 [`app.action.declined` with the code as its reason](#journal-and-record-delivery). The page shows
 **Refused** with the reason and no Approve control. A pending run whose last recorded preflight was final, for
@@ -992,7 +951,7 @@ when-ready `github.merge` you approve separately ([merges](#merges)).
 
 The service accepts loops when it has [agent runs](#agent-runs-and-checkouts) with a checkout that has a worktree
 root, the GitHub action provider, and a paired Signal whose playbook has released `builder-limits` and
-`review-limits`. Then `beacon act types` and `beacon_act_types` list `agent.review_loop`; otherwise the socket answers
+`review-limits`. Then `beacon act types` lists `agent.review_loop`; otherwise the socket answers
 a loop proposal with `{"error":"unavailable"}` and records nothing. A supervised run's proposal is `forbidden`,
 except from the [work loop's](work-loop.md) job (DEC-121).
 
@@ -1000,10 +959,10 @@ except from the [work loop's](work-loop.md) job (DEC-121).
 
 1. Push the branch and open the pull request with an ordinary [`github.pr.create`](#open-a-github-pull-request);
    it must not be a draft.
-2. Propose `agent.review_loop` with `beacon_act_propose` (or `beacon act propose`), with `pr` set to that pull
+2. Propose `agent.review_loop` with `beacon act propose`, with `pr` set to that pull
    request's number and `merge` `{"mode":"off"}` ([the statement](#the-statement)).
 3. Open the `review_url`, check the frozen statement, choose the models, and approve it with your passkey.
-4. Follow it with `beacon_action_status` or `beacon act wait ID --until ended` ([following a loop](#following-a-loop)).
+4. Follow it with `beacon act wait ID --until ended` ([following a loop](#following-a-loop)).
 5. When it ends `approved` at a head H, propose a when-ready `github.merge` pinned to H and approve that as usual.
 
 ### The statement
@@ -1365,14 +1324,14 @@ started, reports a merge that has started rather than undoing it, and releases t
 
 ### Following a loop
 
-`beacon_action_status` (and `beacon act get` and `wait`) for a loop's proposal ID adds a `loop` object: `phase`,
+`beacon act get` and `wait` for a loop's proposal ID adds a `loop` object: `phase`,
 `round`, `head`, the last `verdict` and `verdict_head` (`verdict` is `mismatched`, with the head it named, when a
 review named another head than the one it was pinned to), `gate_reasons` (the latest gate reasons at the gates),
 `waiting`, and once it ended its `outcome`,
 `stop_reason` (with `error` for `run_failed`) or merge `native`, and `children`, each `{type, proposal_id, status,
 runner_id?}`. A child's status follows the loop's ownership: the scope that proposed the loop can read it,
-including the work loop's job for loops it proposed, and other supervised runs cannot. `start_session` lists loops in `now.loops` ([details](commands.md#beacon-mcp)). Neither
-copies report text, prompts, templates, limits or paths.
+including the work loop's job for loops it proposed, and other supervised runs cannot. It does not
+copy report text, prompts, templates, limits or paths.
 
 ### Loop records
 
@@ -1530,7 +1489,7 @@ record), or a local stop before sending. Stop frames from older journals have
 neither, and both are reported as unknown. While the head is stopped, the socket's `approval-attention` read
 reports `record_delivery` with the head's Signal record type (`app.action.*`, `app.runner.*` or `app.window.*`), its
 action type, how and when it stopped, and never the record's content, IDs or the refusal reason, which can carry
-Signal's text. `beacon status`, `beacon doctor`, `now.beacon.record_delivery` and a **Needs you** row show it until
+Signal's text. `beacon status`, `beacon doctor` and a **Needs you** row show it until
 a resume clears the stop. After addressing a
 delivery refusal, run `beacon act resume-delivery`. It uses the same-user proposal socket and refuses connections
 attributed to a run. For an operator it queues a resume of the stopped head, or bypasses backoff, including
@@ -1549,7 +1508,7 @@ a different actor. The collector has a separate config, key and outbox. A missin
 leaves delivery pending and makes the questions list unavailable.
 
 The service checks `GET /api/questions` for the bound person at startup and 60 seconds after each check, and
-at once when `beacon mcp` reports that an assistant asked a question (DEC-126). It
+at once on a `question-asked` hint (DEC-126). It
 uses only the bound approval-app key, read anew for each check. The dedicated inbox requires an active paired
 app with exactly `read` and `write` and returns sealed questions as envelopes by design. Only if the endpoint
 returns 404, Beacon reads `questions` from
@@ -1580,8 +1539,7 @@ asking for a passkey. A single assertion commits the opening and the listed indi
 may be empty. It attempts the first ten eligible pending requests in journal order, at most two at a time and with a
 12-second deadline each, including preflight slot waits. Requests it could not include remain pending.
 
-`beacon_act_propose` is the normal proposal path. Like `beacon act propose`, it leaves the optional boolean
-`approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
+`beacon act propose` leaves the optional boolean `approval_required` off by default. Set it to `true` to require individual passkey review: the request cannot
 join a batch or the opening sheet, or start under an open window. Without a window, normal passkey review
 applies, including ordinary batches for eligible merges and Slack posts. Runs Beacon proposes to
 [resume after a restart](#resume-interrupted-runs) are never covered or listed in the opening sheet. Gmail sends, local rules changes,
@@ -1691,7 +1649,7 @@ A timed-out recheck that returns no new verdict keeps the previous refusal and a
 the original ceiling. A timeout on the initial attempt does not start a retry schedule.
 
 After a final refusal, the retry deadline, or the end of the window, a still-pending proposal waits on a
-passkey, except a refused run, which is closed. Needs you shows the last fixed code in the expanded row; `beacon_action_status` includes it as
+passkey, except a refused run, which is closed. Needs you shows the last fixed code in the expanded row; `beacon act get` includes it as
 `preflight_code` when waiting on a passkey. A local audit frame records refusals and other retry outcomes
 that did not dispatch. A successful dispatch uses the ordinary start frame. Retry audit frames do not go
 to Signal, advance proposal versions, or restore retries on restart. Older builds cannot read the new
@@ -1733,17 +1691,17 @@ at connect time; PID reuse is a limit. `get`, `wait` and `withdraw` are scoped t
 shared unattributed identity. The socket also supports `types`, `propose` (which returns `review_url` from
 the configured origin), `open` (issues a browser sign-in code, not authority to approve) and `command-check`
 (matches a parsed command against the [command rules](opencode-gate.md#command-rules), for any admitted peer). `rules-show`,
-`rules-propose` and `rules-status` serve the local MCP rules tools. They refuse peers attributed to a supervised
+`rules-propose` and `rules-status` remain for local rules clients; `beacon mcp` no longer uses them. They refuse peers attributed to a supervised
 run and do not return private-list entries. Direct `beacon.rules` proposals also refuse attributed peers.
-`question-asked` (`{"op":"question-asked","id":"evt_…"}`) is a hint from `beacon mcp` that its assistant asked you a
-question in Signal: the service reads your questions again at once, and, if the peer is the work loop's job,
+`question-asked` (`{"op":"question-asked","id":"evt_…"}`) is a hint that an assistant asked you a question in
+Signal; `beacon mcp` no longer sends it (DEC-140): the service reads your questions again at once, and, if the peer is the work loop's job,
 remembers the ID to wake the loop when it is answered (DEC-126). It grants nothing and returns `{"ok":true}`.
 There is no `quit` or approve operation. `approval-attention` is read-only and takes no selector. It reports
 only pending review metadata, the window and `record_delivery` (blocked or not, with the blocked record's types,
 how it stopped and when), and refuses peers attributed to supervised runs.
 
-MCP `beacon_action_status` uses the same socket ownership and wait slots, capped at 40 seconds per tool call.
-A batched call (`proposals`, 1 to 20 distinct IDs, each with its own `after`) is one socket `action-status`
+`beacon act wait` uses the same socket ownership and wait slots, at most 40 seconds per request.
+A batched request (`proposals`, 1 to 20 distinct IDs, each with its own `after`) is one socket `action-status`
 request with a `proposals` list and a `timeout` of at most 40 seconds (the single form keeps its own limit). It takes one wait slot and one deadline for the whole batch, and returns when any
 listed proposal's version passes its `after` or the deadline ends. Each entry is what a single request for that ID
 returns to the same peer, including `not_found` or `forbidden`; an error entry never ends the wait. Each read
@@ -2112,10 +2070,10 @@ Needs you use background snapshots and keep the normal listener timeout.
 No release, owner list or FYI detail is cached after those reads. The journal uses the same content-free marker
 for all three verified claims. Failures aren't retried automatically; check Signal if the result is unclear.
 
-The MCP tools `beacon_playbook_asks` and `beacon_playbook_fyis` project counts, titles, scopes and review links
-from the same background snapshot, not another Signal call. Counts cover what Signal returned and can be a
-lower bound when a list is capped. The proposal socket and MCP cannot open or mark a FYI read, prepare or confirm
-a claim, restore a release, or edit owners. Supervised runs cannot list the owner's summaries.
+The socket's `playbook-inbox` read projects counts, titles, scopes and review links from the same background
+snapshot, not another Signal call. Counts cover what Signal returned and can be a lower bound when a list is
+capped. The proposal socket cannot open or mark a FYI read, prepare or confirm a claim, restore a release, or edit
+owners. Supervised runs cannot list the owner's summaries.
 
 ### Local action review
 

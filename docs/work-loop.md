@@ -4,6 +4,9 @@ The work loop is one long-lived OpenCode session that finds work and proposes it
 [phase 19](../plans/phase-19.md)). Beacon starts it, shows it and stops it, and builds its environment: the
 [OpenCode gate](opencode-gate.md), one `beacon mcp` server and the checkout's own `AGENTS.md`.
 
+Since DEC-140, `beacon mcp` offers no proposal, status or session tools, so the loop cannot propose work through
+it. [Phase 21](../plans/phase-21.md) slice 4 removes the work loop.
+
 ## Set it up
 
 Add a `work_loop` object to the approval service's private `agent-runs.json` ([configuration](configuration.md#work-loop-settings)):
@@ -76,7 +79,7 @@ your login shell's ([agent runs](go-approvals.md#agent-runs-and-checkouts), DEC-
 
 Processes the loop starts, including the gate's `beacon act` calls and `beacon mcp`, are attributed to the loop's
 job, so they have a supervised run's restrictions: their proposals are never covered by approve-all, never join
-an ordinary batch (DEC-115), and `start_session` gives them the released playbook without your personal digest.
+an ordinary batch (DEC-115).
 Command permits from the loop still batch with each other.
 
 The loop may propose `agent.review_loop` (DEC-121) and `gmail.send` (DEC-123), which no other supervised run can.
@@ -90,11 +93,10 @@ When the loop is idle, Beacon checks about every ten seconds and queues one fixe
 own journal (DEC-116):
 
 - proposals the loop made that have ended: their IDs, types and outcomes (a run's finish or failure, a review
-  loop's outcome, or a final status such as `declined`), asking it to check them with `beacon_action_status`;
+  loop's outcome, or a final status such as `declined`);
 - questions the loop asked you that were answered or withdrawn: their IDs only, asking it to read them with
-  `get_answer` (DEC-126). When the loop's `beacon mcp` relays a successful `ask_question`, it tells the service
-  the question's ID; the service keeps it for the running loop's job. An answer you give in Beacon wakes the loop
-  at once; one given in Signal, or a withdrawal, when Beacon's next read of your questions no longer lists it;
+  `get_answer` (DEC-126). The service learns a question's ID only from a `question-asked` hint, which `beacon mcp`
+  no longer sends (DEC-140);
 - otherwise, once the wake interval has passed with nothing new, a message that the time passed and to look for
   work.
 
@@ -109,7 +111,6 @@ The loop's instructions come in layers:
 | --- | --- |
 | What Beacon enforces: propose every new piece of work with `approval_required`, never act or send directly, the shell is gated; then the configured checkouts with their paths and worktree roots, and the configured models, from `agent-runs.json` (DEC-127) | The `beacon` instruction entry Beacon writes into the session |
 | How to do the work | The checkout's `AGENTS.md`, skills and the configured agent |
-| The released playbook | `start_session` on the `signal` MCP server, which the `beacon` entry tells the loop to call first |
 
 Writing your standing instructions and the released playbook into the session as instruction entries, so the
 loop does not need to fetch them, is phase 19 scope 4 and not built yet.

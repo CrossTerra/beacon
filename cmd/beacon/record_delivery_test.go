@@ -49,7 +49,7 @@ var recordDeliveryWho = approval.SignalIdentity{Person: checkPerson, Handle: "fi
 // blockRecordDelivery queues one proposal record and lets the fake Signal refuse it.
 func blockRecordDelivery(t *testing.T, j *approval.Journal, records *approval.SignalRecords, at, stoppedAt time.Time) {
 	t.Helper()
-	_, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture-private-reason", Params: mcpRunArgs()["params"].(approval.Object)},
+	_, err := j.Add(approval.Request{Type: approval.Run, Agent: "fixture", Reason: "fixture-private-reason", Params: actRunParams()},
 		approval.PeerLabel{}, at)
 	must(t, err)
 	j.SetWindowClock(func() time.Time { return stoppedAt })
@@ -71,36 +71,10 @@ func assertNoRefusalText(t *testing.T, where, text string) {
 
 func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ID     any
-			Method string
-			Params struct{ Name string }
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		switch req.Method {
-		case "initialize":
-			fmt.Fprint(w, sessionInitReply)
-		case "tools/call":
-			if req.Params.Name == mcpGetSystemStatus {
-				sessionWriteReply(w, req.ID, `{"signal":{"version":"0.2.1","commit":"aabbccddeeff"}}`, false)
-				return
-			}
-			sessionWriteReply(w, req.ID, sessionFixtureReply(req.Params.Name), false)
-		default:
-			t.Errorf("unexpected method %q", req.Method)
-		}
-	}, "start_session", "get_system_status")
-	dir := mcpTestInstallation(t, s.URL, true)
-	j := sessionTestSocket(t, dir, actsocket.Options{})
+	dir, j, _ := actFixture(t, actsocket.Options{})
 	records, posts := recordSignal(t)
 	stoppedAt := signalSetupTime.Add(-5 * time.Minute).UTC()
 	blockRecordDelivery(t, j, records, signalSetupTime.Add(-10*time.Minute), stoppedAt)
-	blocked := approval.Object{"blocked": true, "type": "app.action.proposed", "action": "agent.run", "stopped_by": "server",
-		"status_class": "4xx", "since": stoppedAt.Format(time.RFC3339)}
 
 	var stdout bytes.Buffer
 	a := &app{stdout: &stdout}
@@ -113,26 +87,6 @@ func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 	}
 	assertNoRefusalText(t, "status", stdout.String())
 
-	c := startMCPTest(t, t.Context(), dir)
-	c.send(t, sessionInit)
-	c.receive(t)
-	c.send(t, sessionCall)
-	start, text := sessionToolReply(t, c)
-	beacon := start["now"].(approval.Object)["beacon"].(approval.Object)
-	if !reflect.DeepEqual(beacon["record_delivery"], blocked) || beacon["approvals"].(approval.Object)["record_delivery"] != nil {
-		t.Fatalf("now.beacon: %v", beacon)
-	}
-	if len(text) > sessionLimit {
-		t.Fatalf("session was %d bytes", len(text))
-	}
-	assertNoRefusalText(t, "start_session", text)
-	c.send(t, mcpRulesRequest(t, mcpGetSystemStatus, approval.Object{}))
-	status, text := sessionToolReply(t, c)
-	if got := status["beacon"].(approval.Object)["record_delivery"]; !reflect.DeepEqual(got, blocked) {
-		t.Fatalf("system status: %v", got)
-	}
-	assertNoRefusalText(t, "get_system_status", text)
-
 	// The explicit resume clears the report, and Signal accepts the head and the record after it.
 	must(t, j.ResumeDelivery())
 	out, err := j.Drain(t.Context(), recordDeliveryWho, records)
@@ -140,12 +94,6 @@ func TestRecordDeliveryBlockIsReportedAndClears(t *testing.T) {
 	if out.Sent != 1 || out.Stopped != "" || posts.Load() != 2 {
 		t.Fatalf("resumed delivery: %+v after %d posts", out, posts.Load())
 	}
-	c.send(t, sessionCall)
-	start, _ = sessionToolReply(t, c)
-	if got := start["now"].(approval.Object)["beacon"].(approval.Object)["record_delivery"]; !reflect.DeepEqual(got, approval.Object{"blocked": false}) {
-		t.Fatalf("now.beacon after acceptance: %v", got)
-	}
-	c.finish(t)
 	stdout.Reset()
 	if !a.printApprovalAttention(t.Context(), dir) || !strings.HasSuffix(stdout.String(), "Record delivery: not blocked\n") {
 		t.Fatalf("status after acceptance:\n%s", &stdout)

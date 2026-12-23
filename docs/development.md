@@ -59,8 +59,8 @@ Use only temporary fixture environments:
 Do not run a real install, `vault import-keychain`, `migrate-swift` or any command against a person's live state.
 For the operator's cutover and smoke tests see [installing Beacon](install.md).
 
-A development session may have the person's `signal` MCP server connected, and its instructions say to call
-`start_session` at the start of every conversation. In a session developing Beacon, ignore that: do not call
+A development session may have the person's `signal` MCP server connected, and older installs' instructions say to
+call `start_session` at the start of every conversation. In a session developing Beacon, ignore that: do not call
 `start_session` or any other tool of that server. It is the person's live install (DEC-81). Test MCP behavior
 with the fixtures in `cmd/beacon`.
 
@@ -112,11 +112,12 @@ The run checks that the published drafts leave the inbox, the batch advances the
 changes as reviewed. Then it drains app records and runs the collector cases. The question case still exercises
 the answer client, not the browser passkey ceremony, and checks the frozen answer hash before sending.
 
-In the last case, the paired assistant must see the restored organization playbook. `start_session` checks that
-the restore advanced the release once more, reads it live and warms Beacon's cache. The test creates the empty
-stop marker only after the online checks succeed. On seeing it, the harness can verify writes, then must stop
-the disposable Signal listener within 60 seconds. The test waits for a refused TCP connection, then runs
-`start_session` again in a fresh MCP session and checks the same playbook content with stale cache provenance.
+In the last case, a fresh `beacon mcp` connects through the paired assistant: `initialize` must return Beacon's
+record-only instructions, `tools/list` must list Signal's tools without the hidden ones, and a call to a hidden tool
+must be refused without reaching Signal. The test creates the empty stop marker only after the online checks
+succeed. On seeing it, the harness can verify writes, then must stop the disposable Signal listener within 60
+seconds. The test waits for a refused TCP connection, then opens another fresh connection and checks that it
+initializes locally with Beacon's instructions and lists no tools.
 The marker is not a command; the harness owns shutdown, including cleanup if no marker appears.
 
 [`scripts/signal-e2e.sh`](../scripts/signal-e2e.sh) is a separate local collector helper. It writes a

@@ -99,10 +99,7 @@ An incompatible format blocks both lease routes and reports `signal_capability_m
 up to 20 distinct observations, including the most recent check time, reported builds and formats,
 and recognized names. It includes no credentials, request bodies or raw error text.
 
-The fixed assistant status read belongs to `system.status`, and the separate collector snapshot write
-belongs to `collector.status_snapshot`. The local `get_system_status` mismatch flag uses the same format
-compatibility rule as discovery: at least one advertised format must be between 1 and Beacon's current
-contract format, inclusive.
+The collector snapshot write belongs to `collector.status_snapshot`.
 
 ## Canonical JSON
 
@@ -367,39 +364,13 @@ and the [wire vectors](../contracts/review-loop-records.json).
 
 ### Assistant
 
-- `POST /mcp` forwards the client's JSON-RPC (including batches, after applying Beacon's local
-  tool handling) to the bound origin as the verified assistant. Replies can be JSON or event-stream.
-  Beacon bounds and checks replies, redacts bearer echoes, adds its own discovery annotations and
-  answers missing request IDs locally. A notification needs no answer; `202` for a request supplies
-  none. A transport `401` latches refusal and evicts the pairing's offline cache. Other HTTP or RPC
-  errors are relayed or mapped to local errors; local discovery can still be available on failure.
-- `start_session` calls `get_playbook {}`. In personal scope it also sends `get_instructions {}`,
-  `get_queue {status:"open",limit:10,text:false}`, `get_project {status:"active",limit:10,text:false}`
-  and, with a usable handle from the instructions reply,
-  `search {q:"is:open to:@HANDLE",viewer:"@HANDLE",group:"event",limit:10,text:false}`.
-  It does not call `get_runners`: `now.runs` comes from the local journal. It clips and labels partial
-  sections. Supervised or unknown scope withholds the personal digest.
-  `get_routine` first reads the playbook and pins the returned organization release and any visible
-  role release for its lookup; tool `404` means no such routine. Session reads validate the release
-  shapes, scope, hash format and budgets, **not** the asserted hash against release text. Unreachable
-  reads can use pairing-bound stale content; malformed replies and authorization refusals cannot.
-- Local `get_system_status {}` uses the same verified assistant connection for one fixed server MCP
-  `get_system_status {}` read, with no person selector, and reports its bounded projection under `signal_view`.
-  An unusable reply does not replace local facts or make them unavailable. `start_session` uses observed
-  server build metadata, if any, without making this extra call.
-- `beacon_pr_status {repo, number}` is local MCP, not a Signal tool call. Only the same-user socket carries the
-  request and the gate projection. The review service uses `GET /user`, `GET /repos/{owner}/{repo}/pulls/{number}/reviews`,
-  `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all`, `GET /repos/{owner}/{repo}/commits/{sha}/status`,
-  and fixed read queries in `POST /graphql` at the configured GitHub API origin. Pagination uses local REST
-  page numbers or a bounded GraphQL cursor variable, never a response URL. A confirmed merge or close can
-  retire a matching pending merge locally, without a Signal record. No Signal call or approval is involved.
-
-### Session byte budgets are not canonical claim JSON
-
-The session joins released cores and then rules with two LF bytes. Its core prefix fits both 4,000
-raw UTF-8 bytes and 4,300 bytes of Go JSON string encoding; a routine fits both 8,000 raw bytes and
-7,488 encoded string bytes. Encoding size includes the quotes and Go's HTML and line-separator
-escapes. Prefixes never split a UTF-8 character. `served_sha256` describes Beacon's bounded output,
-not release authority: for a routine it hashes the raw served text; for the session it hashes Go
-JSON of `{core,routines}` as served (sorted index, clipped, no provenance or truncation flags).
-See [session playbook](go-approvals.md#session-playbook).
+- `POST /mcp` forwards the client's JSON-RPC (including batches) to the bound origin as the verified assistant.
+  Replies can be JSON or event-stream. Beacon bounds and checks replies, redacts bearer echoes, replaces the
+  `initialize` instructions and tool annotations, removes the hidden tools from catalogs, and answers missing
+  request IDs locally. Calls to a hidden tool, and shared playbook writes through `record_event`, are refused
+  locally and never sent ([the list](commands.md#beacon-mcp)). A notification needs no answer; `202` for a
+  request supplies none. A transport `401` latches refusal. Other HTTP or RPC errors are relayed or mapped to
+  local errors; local discovery can still be available on failure. Beacon makes no MCP call of its own: the
+  `start_session_tools`, `get_routine_tools` and `get_system_status_tools` entries in
+  [`signal-calls.json`](../contracts/signal-calls.json) describe calls earlier builds made, and stay in contract
+  format 3 until format 4 removes them.

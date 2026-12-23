@@ -26,7 +26,7 @@ Read this file first. Before writing code, read [`plans/README.md`](plans/README
 | Change actions or runners | [Go approval service](docs/go-approvals.md), [supervision](docs/supervision.md) |
 | Change the work loop | [Work loop](docs/work-loop.md), [phase 19](plans/phase-19.md) |
 | Change the OpenCode gate or command rules | [OpenCode gate](docs/opencode-gate.md), [phase 18](plans/phase-18.md) |
-| Change MCP tools or `start_session` | [MCP command and tools](docs/commands.md#beacon-mcp), [session playbook](docs/go-approvals.md#session-playbook) |
+| Change what `beacon mcp` forwards, hides or says | [MCP command](docs/commands.md#beacon-mcp), [DEC-140](plans/README.md#decisions) |
 | Change pairing | [Offline Signal pairing](docs/install.md#connect-signal-offline-on-a-new-installation) |
 | Change installation or the service | [Install and service controls](docs/install.md), [supervision](docs/supervision.md) |
 | Change configuration | [Configuration](docs/configuration.md) |

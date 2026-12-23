@@ -273,17 +273,14 @@ func TestMCPForwarding(t *testing.T) {
 	const init = `{"jsonrpc":"2.0", "method":"initialize","id":9007199254740993}`
 	const initialized = `{"jsonrpc":"2.0","id":9007199254740993,"result":{"protocolVersion":"2025-03-26","instructions":"Signal instructions."}}`
 	const list = `{"jsonrpc":"2.0","method":"tools/list","id":"list"}`
-	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"beacon_rules_show","description":"name collision"}],"nextCursor":"next"}}`
+	const tools = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state"},{"name":"ask_question","description":"hidden"}],"nextCursor":"next"}}`
 	const more = `{"jsonrpc":"2.0","method":"tools/list","id":"more","params":{"cursor":"next"}}`
-	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"},{"name":" Beacon_Act_Types "},{"name":"beacon_act_propose"},{"name":"beacon_action_status"}]}}`
-	catalog, err := json.Marshal(mcpLocalTools)
-	must(t, err)
-	merged := strings.Replace(tools, `,{"name":"beacon_rules_show","description":"name collision"}`, ","+string(catalog[1:len(catalog)-1]), 1)
-	merged = strings.Replace(merged, `{"name":"get_state"}`, `{"name":"get_state","annotations":{"readOnlyHint":true,"destructiveHint":false}}`, 1)
-	instruction, err := json.Marshal("Signal instructions.\n\n" + mcpLocalInstructions)
+	const moreTools = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log"},{"name":" Get_Playbook "},{"name":"get_runners"},{"name":"beacon_act_propose"}]}}`
+	const merged = `{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"get_state","annotations":{"readOnlyHint":true,"destructiveHint":false}}],"nextCursor":"next"}}`
+	const moreMerged = `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log","annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"beacon_act_propose","annotations":{"readOnlyHint":false,"destructiveHint":true}}]}}`
+	instruction, err := json.Marshal(mcpInstructions)
 	must(t, err)
 	updatedInit := strings.Replace(initialized, `"Signal instructions."`, string(instruction), 1)
-	updatedInit = strings.Replace(updatedInit, `"result":{`, `"result":{"capabilities":{"prompts":{}},`, 1)
 	const call = `{"jsonrpc":"2.0","method":"tools/call","id":2}`
 	const toolError = `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"sample tool error"}]}}`
 	const notification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
@@ -326,7 +323,7 @@ func TestMCPForwarding(t *testing.T) {
 			defer approval.CloseInstance(dir, lock)
 			before := fixtureTree(t, dir)
 			c := startMCPTest(t, t.Context(), dir)
-			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, `{"jsonrpc":"2.0","id":"more","result":{"tools":[{"name":"read_log","annotations":{"readOnlyHint":true,"destructiveHint":false}}]}}`}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
+			for _, pair := range [][2]string{{init, updatedInit}, {list, merged}, {more, moreMerged}, {call, toolError}, {batch, `[` + merged + `,` + toolError + `]`}} {
 				c.send(t, pair[0])
 				mcpEqual(t, c.receive(t), pair[1])
 			}
@@ -670,9 +667,7 @@ func TestMCPRetriesTemporaryStartupFailure(t *testing.T) {
 				t.Fatal("failed identity check did not stop forwarding")
 			}
 			c.send(t, `{"jsonrpc":"2.0","method":"tools/list","id":2}`)
-			catalog, err := json.Marshal(mcpLocalTools)
-			must(t, err)
-			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":`+string(catalog)+`}}`)
+			mcpEqual(t, c.receive(t), `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
 			c.finish(t)
 			if posts.Load() != 1 || attempts.Load() != 2 || strings.Contains(c.err.String(), mcpPairAgain) {
 				t.Fatal("temporary failure was latched or was retried more than once per request")

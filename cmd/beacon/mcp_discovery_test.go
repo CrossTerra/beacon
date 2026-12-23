@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/CrossTerra/beacon/internal/actsocket"
 	"github.com/CrossTerra/beacon/internal/approval"
 )
 
@@ -47,7 +47,6 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 				}
 			})
 			dir := mcpTestInstallation(t, srv.URL, true)
-			sessionTestSocket(t, dir, actsocket.Options{})
 			var c mcpTestClient
 			if tt.stage == "verification" {
 				c = startMCPTestWithTransport(t, t.Context(), dir, func([]string) http.RoundTripper {
@@ -63,8 +62,8 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			}
 			c.send(t, connectInitialize)
 			init := c.receive(t)
-			if !hasSessionStartInstruction(init) {
-				t.Fatal("initialize did not start with session guidance")
+			if !strings.Contains(init, `"instructions":`) || strings.Contains(init, "start_session") {
+				t.Fatal("initialize did not carry only Beacon's instructions")
 			}
 			ok, reason, recognized := receiveConnectInitialize([]byte(init))
 			if !recognized || (tt.stage == "list" && (!ok || reason != "")) || (tt.stage != "list" && (ok || reason != tt.reason)) {
@@ -75,15 +74,9 @@ func TestMCPLocalDiscoveryWhenSignalUnavailable(t *testing.T) {
 			must(t, err)
 			result, _ := reply["result"].(approval.Object)
 			meta, _ := result["_meta"].(approval.Object)
-			tools, _ := result["tools"].([]any)
-			wantTools := []string{mcpRulesShow, mcpRulesPropose, mcpRulesStatus, mcpGmailPropose, mcpActTypes, mcpPRStatus, mcpActPropose, mcpActionStatus, mcpPlaybookAsks, mcpReleaseFYIs, mcpStartSession, mcpGetRoutine, mcpGetSystemStatus}
-			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || len(tools) != len(wantTools) {
-				t.Fatalf("local tool catalog missing or wrong: %v", reply)
-			}
-			for i, name := range wantTools {
-				if tool, _ := tools[i].(approval.Object); tool["name"] != name {
-					t.Fatalf("wrong local discovery tool: %v", tool)
-				}
+			tools, ok := result["tools"].([]any)
+			if reply["id"] != int64(2) || meta[mcpSignalUnavailable] != tt.reason || !ok || len(tools) != 0 {
+				t.Fatalf("local tool catalog missing or not empty: %v", reply)
 			}
 			c.finish(t)
 			var want int32
@@ -130,9 +123,8 @@ func TestMCPForwardedAnnotationsAreLocal(t *testing.T) {
 			t.Fatalf("unexpected forwarded tool: %v", tool)
 		}
 	}
-	local := tools[3].(approval.Object)["annotations"].(approval.Object)
-	if local["readOnlyHint"] != true || local["openWorldHint"] != false {
-		t.Fatal("local annotations changed")
+	if len(tools) != 3 {
+		t.Fatalf("Beacon added tools: %v", tools)
 	}
 	c.finish(t)
 }
@@ -164,7 +156,7 @@ func TestMCPSanitizesCatalogsAndRejectsMixedReplies(t *testing.T) {
 	const first = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	const continuation = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"next"}}`
 	const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call"}`
-	const rawCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":true}},{"name":"beacon_rules_show"}],"nextCursor":"later"}}`
+	const rawCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":true}},{"name":"ask_question"}],"nextCursor":"later"}}`
 	const cleanCatalog = `"result":{"tools":[{"name":"record_event","annotations":{"readOnlyHint":false,"destructiveHint":true}}],"nextCursor":"later"}}`
 	const reply = `{"jsonrpc":"2.0","id":1,`
 	const raw, clean = reply + rawCatalog, reply + cleanCatalog
