@@ -187,7 +187,9 @@ the person before saving, and no collector configuration or rules are supplied b
 A compromised Signal can withhold data, delay or refuse delivery, misreport [receipts](../internal/approval/delivery.go),
 or supply misleading text. Review escapes and labels [question text](../internal/review/templates/home.html) and
 [playbook drafts](../internal/review/templates/playbook.html) as untrusted. `beacon mcp` hides Signal's playbook,
-standing instruction and question tools and refuses calls to them, so it serves no released playbook to an assistant.
+instruction history and question tools and refuses calls to them, and refuses `get_instructions` with a shared
+`scope`, so it serves no released playbook to an assistant. The person's own standing instructions pass through as
+Signal returns them (DEC-146).
 
 Signal receives the collector's projected data, including sealed parts over TLS. It can also receive
 [approval records and runner reports](../internal/approval/records.go) when record delivery is configured, and

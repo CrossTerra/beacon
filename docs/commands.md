@@ -14,7 +14,8 @@ not use the review service's socket.
 
 `beacon mcp` connects the app to Signal for reading and recording, and nothing else (DEC-140). It has no tools of
 its own. It does not offer `start_session`, a **Start Signal** prompt, action proposals, pull request status, Gmail
-drafts, rules edits or playbook listings.
+drafts, rules edits or the shared playbook. It does offer the person's own standing instructions, as their
+preferences (DEC-146).
 
 Each forwarded app message or batch goes to the paired origin's `/mcp` in a separate POST. Replies are JSON-RPC lines
 on stdout, including tool errors. Beacon reports `signal_response_error` for each request ID left unanswered
@@ -28,15 +29,19 @@ until the process is restarted. If Beacon reports the assistant is not connected
 then restart the MCP server in the app.
 
 Beacon replaces Signal's server instructions in `initialize` with its own short text: how to find what needs the
-person and cite it, which reads give context, how to record acts, claims and handoffs, and to keep sealed content in
-its audience. It says nothing about asking the person, approvals, acting on accounts, delegating, merging or rules.
+person and cite it, which reads give context, where to read the person's preferences (`get_instructions`), how to
+record acts, claims and handoffs, and to keep sealed content in its audience. It says nothing about asking the person, approvals, acting on accounts, delegating, merging or rules.
 
 Beacon removes these Signal tools from every returned catalog, including continuation pages and batched replies, and
 refuses calls to them without contacting Signal: `ask_question`, `get_answer`, `withdraw_question`, `get_playbook`,
-`get_routine`, `get_instruction_history`, `get_instructions`, `get_runners` and `start_session` (names are compared
-without case or surrounding spaces). A refused call gets JSON-RPC error `-32602` with reason `tool_unavailable`; a
-batch containing one is refused in full. A `record_event` that would publish, decline, restore or change the owners
-of a shared playbook is refused the same way.
+`get_routine`, `get_instruction_history`, `get_runners` and `start_session` (names are compared without case or
+surrounding spaces). A refused call gets JSON-RPC error `-32602` with reason `tool_unavailable`; a batch containing
+one is refused in full. A `record_event` that would publish, decline, restore or change the owners of a shared
+playbook is refused the same way.
+
+`get_instructions` is listed as a read with Beacon's own description and without Signal's `scope` argument, so it
+reads only a person's standing instructions and pending proposals. A call that passes `scope` (which would read the
+shared playbook's instructions) is refused the same way, without contacting Signal.
 
 Beacon replaces forwarded tool annotations. A reply with both `result` and `error` is replaced with an error. Only a
 fixed list of known Signal reads (such as `get_queue`, `search`, and `get_thread_context`) are marked read-only.

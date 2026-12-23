@@ -463,6 +463,8 @@ func (f *mcpForwarder) parse(line mcpLine) (mcpRequest, bool) {
 				message = mcpHiddenToolMessage
 			case name == "record_event" && mcpPlaybookWrite(args):
 				message = mcpPlaybookRefused
+			case mcpSharedInstructions(name, args):
+				message = mcpSharedRefused
 			}
 			if message != "" {
 				// A batch is refused whole: none of it reaches Signal. A notification gets no reply.

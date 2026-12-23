@@ -17,17 +17,19 @@ For "what shipped?", search shared threads: group:"event", q:"event:github.merge
 
 Context: get_story (an item's threads and timeline in one read), get_thread_context, get_event, get_state, get_journal, get_queue (text:false); resume read_log from your cursor. Status: get_system_status.
 
+Preferences: get_instructions (the person's standing instructions).
+
 Record: record_act once per native ID, after the act. Check shared-thread claims first. Threads, claims and handoffs: record_event. A refused write says why. File list_unfiled subjects. list_people (curators: list_identities). set_triage, get_project/set_project, get_person_note/set_person_note: expected versions, stable keys.
 
 Seals: check get_seal_policy and keep restricted content in its audience.`
 
-// mcpHiddenTool reports Signal tools this connection does not offer: asking the person, the playbook and
-// standing instructions, and runner views. Beacon removes them from every catalog and refuses calls to them.
+// mcpHiddenTool reports Signal tools this connection does not offer: asking the person, the shared playbook and
+// its history, and runner views. Beacon removes them from every catalog and refuses calls to them.
 // start_session is listed so no server can reintroduce it through Beacon.
 func mcpHiddenTool(name string) bool {
 	switch normalizeMCPTool(name) {
 	case "ask_question", "get_answer", "withdraw_question", "get_playbook", "get_routine",
-		"get_instruction_history", "get_instructions", "get_runners", "start_session":
+		"get_instruction_history", "get_runners", "start_session":
 		return true
 	default:
 		return false
@@ -35,6 +37,17 @@ func mcpHiddenTool(name string) bool {
 }
 
 func normalizeMCPTool(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+// mcpSharedInstructions reports a get_instructions call that names a scope. Signal reads the shared playbook's
+// released instructions for a scope; this connection reads only a person's own standing instructions.
+func mcpSharedInstructions(name string, args map[string]any) bool {
+	_, scoped := args["scope"]
+	return normalizeMCPTool(name) == "get_instructions" && scoped
+}
+
+// mcpInstructionsTool is Beacon's description of get_instructions. Signal's own text offers shared scopes,
+// which this connection refuses, so the listed schema drops scope.
+const mcpInstructionsTool = "The person's standing instructions: the preferences of your own human actor or the person you work for (or person, @handle or act_…, if they let you read them), and their pending proposals. The reply includes person.handle. Example: {}."
 
 // mcpPlaybookWrite reports a record_event that would publish, decline, restore or change the owners of a shared
 // playbook. The assistant key may not make these claims.
@@ -60,6 +73,7 @@ func mcpPlaybookWrite(args map[string]any) bool {
 const (
 	mcpToolUnavailable   = "tool_unavailable"
 	mcpPlaybookRefused   = "This connection cannot publish, decline or restore shared playbook releases or change their owners."
+	mcpSharedRefused     = "This connection reads only a person's standing instructions, not a shared scope."
 	mcpHiddenToolMessage = "This tool is not available on this connection."
 )
 
@@ -154,6 +168,17 @@ func rewriteMCPTools(tools []any) []any {
 		}
 		read := signalMCPReadTool(name)
 		tool["annotations"] = approval.Object{"readOnlyHint": read, "destructiveHint": !read}
+		if normalizeMCPTool(name) == "get_instructions" {
+			tool["description"] = mcpInstructionsTool
+			if schema, ok := tool["inputSchema"].(map[string]any); ok {
+				if properties, ok := schema["properties"].(map[string]any); ok {
+					delete(properties, "scope")
+				}
+				if required, ok := schema["required"].([]any); ok {
+					schema["required"] = slices.DeleteFunc(required, func(v any) bool { return v == "scope" })
+				}
+			}
+		}
 		return false
 	})
 }
@@ -164,7 +189,7 @@ func rewriteMCPTools(tools []any) []any {
 // caller's mark. Names are exact; discovery cannot expand this list.
 func signalMCPReadTool(name string) bool {
 	switch name {
-	case "get_event", "get_journal", "get_person_note", "get_project", "get_queue",
+	case "get_event", "get_instructions", "get_journal", "get_person_note", "get_project", "get_queue",
 		"get_seal_policy", "get_state", "get_story", "get_system_status", "get_thread_context",
 		"list_identities", "list_people", "list_unfiled", "read_log", "search":
 		return true

@@ -311,8 +311,13 @@ func checkE2EAssistantConnection(t *testing.T, ctx context.Context, state string
 		t.Fatalf("tools/list (online %v) listed %d tools", online, len(tools))
 	}
 	for _, raw := range tools {
-		if name, _ := raw.(approval.Object)["name"].(string); mcpHiddenTool(name) || strings.HasPrefix(name, "beacon_") {
+		tool := raw.(approval.Object)
+		if name, _ := tool["name"].(string); mcpHiddenTool(name) || strings.HasPrefix(name, "beacon_") {
 			t.Fatalf("tools/list offered %s", name)
+		} else if name == "get_instructions" {
+			if properties, _ := tool["inputSchema"].(approval.Object)["properties"].(approval.Object); tool["description"] != mcpInstructionsTool || properties["scope"] != nil {
+				t.Fatalf("get_instructions offers shared scopes: %v", tool)
+			}
 		}
 	}
 	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_playbook","arguments":{}}}`)

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -11,10 +13,11 @@ import (
 )
 
 var mcpHiddenNames = []string{"ask_question", "get_answer", "withdraw_question", "get_playbook", "get_routine",
-	"get_instruction_history", "get_instructions", "get_runners", "start_session"}
+	"get_instruction_history", "get_runners", "start_session"}
 
 func TestMCPInstructionsOnlyReadAndRecord(t *testing.T) {
-	for _, want := range []string{"get_attention", "get_thread_context", "record_act", "record_event", "get_seal_policy"} {
+	for _, want := range []string{"get_attention", "get_thread_context", "record_act", "record_event", "get_seal_policy",
+		"Preferences: get_instructions (the person's standing instructions)."} {
 		if !strings.Contains(mcpInstructions, want) {
 			t.Errorf("instructions do not mention %s", want)
 		}
@@ -98,5 +101,61 @@ func TestMCPRefusesHiddenToolsWithoutSignal(t *testing.T) {
 	c.finish(t)
 	if s.me.Load()+s.details.Load()+s.posts.Load() != 0 {
 		t.Fatal("a refused call contacted Signal")
+	}
+}
+
+// get_instructions is offered for the person's own standing instructions only: Beacon lists it read-only with its
+// own description and no scope, forwards a call without a scope, and refuses one with a scope locally.
+func TestMCPOffersPersonalInstructionsOnly(t *testing.T) {
+	var forwarded []string
+	s := newMCPTestSignal(t, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		must(t, json.Unmarshal(body, &m))
+		if m["method"] == "tools/list" {
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"get_instructions","description":"For released shared instructions instead, pass scope: org.",`+
+				`"annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","required":["scope"],"properties":{"person":{"type":"string"},"scope":{"enum":["org"]}}}}]}}`)
+			return
+		}
+		forwarded = append(forwarded, string(body))
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"content":[]}}`, m["id"])
+	})
+	c := startMCPTest(t, t.Context(), mcpTestInstallation(t, s.URL, true))
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	reply, err := approval.ParseObject([]byte(c.receive(t)))
+	must(t, err)
+	tools := reply["result"].(approval.Object)["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("listed %v", tools)
+	}
+	tool := tools[0].(approval.Object)
+	schema := tool["inputSchema"].(approval.Object)
+	properties := schema["properties"].(approval.Object)
+	annotations := tool["annotations"].(approval.Object)
+	if tool["description"] != mcpInstructionsTool || properties["scope"] != nil || properties["person"] == nil ||
+		len(schema["required"].([]any)) != 0 || annotations["readOnlyHint"] != true || annotations["destructiveHint"] != false {
+		t.Fatalf("get_instructions listed as %v", tool)
+	}
+	for i, args := range []string{`{"scope":"org"}`, `{"scope":null}`, `{"person":"@p","scope":"role:engineering"}`} {
+		for j, name := range []string{"get_instructions", " Get_Instructions "} {
+			id := 10*(i+1) + j
+			c.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, id, name, args))
+			refusal, err := approval.ParseObject([]byte(c.receive(t)))
+			must(t, err)
+			detail, _ := refusal["error"].(approval.Object)
+			if fmt.Sprint(refusal["id"]) != fmt.Sprint(id) || detail["message"] != mcpSharedRefused {
+				t.Fatalf("%s %s was not refused: %v", name, args, refusal)
+			}
+		}
+	}
+	for _, args := range []string{`{}`, `{"person":"@p"}`} {
+		c.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_instructions","arguments":%s}}`, args))
+		if answer, err := approval.ParseObject([]byte(c.receive(t))); err != nil || answer["error"] != nil {
+			t.Fatalf("%s was not forwarded: %v %v", args, answer, err)
+		}
+	}
+	c.finish(t)
+	if len(forwarded) != 2 || strings.Contains(strings.Join(forwarded, ""), "scope") {
+		t.Fatalf("Signal received %v", forwarded)
 	}
 }
