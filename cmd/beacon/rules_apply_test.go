@@ -83,6 +83,27 @@ func TestRulesEditCopiesAppliedPolicy(t *testing.T) {
 	}
 }
 
+// A change published while beacon rules edit waits for the setup lock is the one it copies.
+func TestRulesEditCopiesThePolicyAppliedUnderTheLock(t *testing.T) {
+	dir, _, _ := rulesApplyFixture(t)
+	a, out, stderr := previewCLI()
+	a.stdin = strings.NewReader("")
+	a.beforeRulesEditLock = func() {
+		writeEdit(t, dir, narrowerRules, "labels: [HR]\n")
+		if code, out := rulesCLI(t, strings.NewReader("y\n"), "rules", "apply", "--state-dir", dir); code != 0 {
+			t.Fatalf("apply: %d %s", code, out)
+		}
+	}
+	if code := a.main(t.Context(), []string{"rules", "edit", "--reset", "--state-dir", dir}); code != 0 {
+		t.Fatalf("edit: %d %s %s", code, out, stderr)
+	}
+	edit, err := localstate.ReadPairedEdit(dir)
+	must(t, err)
+	if string(edit.Rules) != narrowerRules {
+		t.Fatalf("edit copied %q, not the rules applied before it took the lock", edit.Rules)
+	}
+}
+
 func slicesEqual(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
 
 func TestRulesApplyNarrowsOnlyAfterYes(t *testing.T) {

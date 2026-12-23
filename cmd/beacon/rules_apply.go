@@ -132,15 +132,23 @@ func (a *app) cmdRulesEdit(args []string) error {
 		fmt.Fprint(a.stderr, rulesUsage)
 		return exitError{2}
 	}
-	p, err := a.loadPairedPolicy(*state)
+	dir, _, err := pairedCollectorPrep(*state)
 	if err != nil {
-		return err
+		return errors.New("this installation has no paired collector")
 	}
-	lock, err := localstate.LockCollectorSetup(p.dir)
+	if a.beforeRulesEditLock != nil {
+		a.beforeRulesEditLock()
+	}
+	lock, err := localstate.LockCollectorSetup(dir)
 	if err != nil {
 		return errors.New("another Beacon setup or rules change is running; try again when it finishes")
 	}
 	defer lock.Close()
+	// Read the applied policy under the lock, so a change published meanwhile is the one copied.
+	p, err := a.loadPairedPolicy(*state)
+	if err != nil {
+		return err
+	}
 	edit, err := localstate.ReadPairedEdit(p.dir)
 	if err != nil && !*reset {
 		return fmt.Errorf("%w (beacon rules edit --reset starts again from the applied rules)", err)

@@ -72,6 +72,8 @@ type app struct {
 	// beforeRulesWrite and beforeRulesPropose run under the setup lock, just before beacon rules apply publishes a
 	// change or proposes one.
 	beforeRulesWrite, beforeRulesPropose func()
+	// beforeRulesEditLock runs before beacon rules edit takes the setup lock.
+	beforeRulesEditLock func()
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.
