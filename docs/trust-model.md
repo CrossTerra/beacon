@@ -185,7 +185,7 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   even if the local rules later change. Personal subjects also require both a reported restriction and a local
   passkey confirmation (property 9). A false restriction response alone does not release a personal body.
 
-During pairing, Signal's [successful reply](../internal/actionexec/pair_signal.go) supplies only keys, their grant
+During pairing, Signal's [successful reply](../internal/pairing/pair_signal.go) supplies only keys, their grant
 metadata and identities; the person selects or confirms the [origin](../cmd/beacon/pair_signal.go) and confirms
 the person before saving, and no collector configuration or rules are supplied by Signal.
 

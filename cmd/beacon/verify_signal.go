@@ -13,6 +13,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/pairing"
 )
 
 func (a *app) cmdVerifySignal(ctx context.Context, args []string) error {
@@ -29,10 +30,10 @@ func (a *app) cmdVerifySignal(ctx context.Context, args []string) error {
 	if err := a.refuseRoot(); err != nil {
 		return err
 	}
-	if _, err := actionexec.SignalVerificationEgress(*origin); err != nil {
+	if _, err := pairing.SignalVerificationEgress(*origin); err != nil {
 		return err
 	}
-	target := actionexec.SignalCheckTarget{Origin: *origin}
+	target := pairing.SignalCheckTarget{Origin: *origin}
 	if err := target.PinPerson(*person); err != nil {
 		return err
 	}
@@ -49,7 +50,7 @@ func (a *app) cmdVerifySignal(ctx context.Context, args []string) error {
 	}
 	defer app.Clear()
 	defer relay.Clear()
-	if err := actionexec.VerifySignalPair(ctx, target, app, relay, a.transport); err != nil {
+	if err := pairing.VerifySignalPair(ctx, target, app, relay, a.transport); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -61,7 +62,7 @@ func (a *app) cmdVerifySignal(ctx context.Context, args []string) error {
 
 // Read only the files that can pin identity. No journal replay, instance lock file creation,
 // vault access, or service management is needed for this point-in-time check.
-func checkSignalPins(t *actionexec.SignalCheckTarget, state, collector string) error {
+func checkSignalPins(t *pairing.SignalCheckTarget, state, collector string) error {
 	dir, err := localstate.Dir(state, false)
 	if err == nil {
 		review, err := localstate.Load(dir)
@@ -139,7 +140,7 @@ func checkSignalPins(t *actionexec.SignalCheckTarget, state, collector string) e
 	return nil
 }
 
-func pinApprovalApp(t *actionexec.SignalCheckTarget, origin, actor, person string) error {
+func pinApprovalApp(t *pairing.SignalCheckTarget, origin, actor, person string) error {
 	if origin != t.Origin || t.ApprovalActor != "" && t.ApprovalActor != actor {
 		return errors.New("the trusted Signal origin or approval actor conflicts with an existing binding")
 	}

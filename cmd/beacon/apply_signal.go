@@ -16,6 +16,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/config"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/passkey"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
@@ -52,15 +53,15 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, ser
 		return err
 	}
 	if !pairOnly {
-		if _, err := actionexec.SignalVerificationEgress(origin); err != nil {
+		if _, err := pairing.SignalVerificationEgress(origin); err != nil {
 			return err
 		}
 	} else if origin != "" {
-		if _, err := actionexec.SignalPairingEgress(origin); err != nil {
+		if _, err := pairing.SignalPairingEgress(origin); err != nil {
 			return err
 		}
 	}
-	target := actionexec.SignalCheckTarget{Origin: origin}
+	target := pairing.SignalCheckTarget{Origin: origin}
 	if !pairOnly || person != "" {
 		if err := target.PinPerson(person); err != nil {
 			return err
@@ -181,7 +182,7 @@ func (a *app) applySignal(ctx context.Context, state, origin, person string, ser
 	}
 	defer app.Clear()
 	defer collector.Clear()
-	verified, err := actionexec.CheckSignalPair(ctx, target, app, collector, a.transport)
+	verified, err := pairing.CheckSignalPair(ctx, target, app, collector, a.transport)
 	if err != nil {
 		return err
 	}

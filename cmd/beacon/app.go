@@ -32,6 +32,7 @@ import (
 	"github.com/CrossTerra/beacon/internal/localstate"
 	"github.com/CrossTerra/beacon/internal/logs"
 	"github.com/CrossTerra/beacon/internal/outbox"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/project"
 	"github.com/CrossTerra/beacon/internal/queue"
 	"github.com/CrossTerra/beacon/internal/rules"
@@ -1701,7 +1702,7 @@ func (a *app) cmdEgress(args []string) error {
 		if *cfgPath != "" || *state != "" {
 			return errors.New("egress --signal-origin does not take config or state-dir")
 		}
-		host, err := actionexec.SignalPairingEgress(*verify)
+		host, err := pairing.SignalPairingEgress(*verify)
 		if err != nil {
 			return err
 		}
@@ -1739,7 +1740,7 @@ func (a *app) cmdEgress(args []string) error {
 			if host, err := approval.CapabilitiesEgress(u.Scheme + "://" + u.Host); err == nil {
 				hosts = append(hosts, host)
 			}
-			if host, err := actionexec.SignalPairingEgress(u.Scheme + "://" + u.Host); err == nil {
+			if host, err := pairing.SignalPairingEgress(u.Scheme + "://" + u.Host); err == nil {
 				hosts = append(hosts, host)
 			}
 		}

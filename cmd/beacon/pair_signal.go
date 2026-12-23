@@ -18,14 +18,15 @@ import (
 	"github.com/CrossTerra/beacon/internal/cutover"
 	"github.com/CrossTerra/beacon/internal/keychain"
 	"github.com/CrossTerra/beacon/internal/localstate"
+	"github.com/CrossTerra/beacon/internal/pairing"
 	"github.com/CrossTerra/beacon/internal/vault"
 )
 
-func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.SignalCheckTarget, prompts *keychain.SignalPrompts,
+func (a *app) confirmSignalPairing(ctx context.Context, target *pairing.SignalCheckTarget, prompts *keychain.SignalPrompts,
 	origin string, bearer keychain.Secret, keepCollector, previouslyPaired bool, assistantPin string, check func() error,
-) (*actionexec.SignalPairing, actionexec.VerifiedSignal, string, error) {
-	var none actionexec.VerifiedSignal
-	if _, err := actionexec.SignalPairingEgress(origin); err != nil {
+) (*pairing.SignalPairing, pairing.VerifiedSignal, string, error) {
+	var none pairing.VerifiedSignal
+	if _, err := pairing.SignalPairingEgress(origin); err != nil {
 		return nil, none, "", err
 	}
 	if target.Origin != "" && target.Origin != origin {
@@ -38,11 +39,11 @@ func (a *app) confirmSignalPairing(ctx context.Context, target *actionexec.Signa
 		return nil, none, "", err
 	}
 	target.Origin = origin
-	issued, err := actionexec.ExchangeSignalPairing(ctx, origin, bearer, keepCollector, a.transport, check)
+	issued, err := pairing.ExchangeSignalPairing(ctx, origin, bearer, keepCollector, a.transport, check)
 	bearer.Clear()
 	if err != nil {
-		if errors.Is(err, actionexec.ErrPairingOutcomeUnknown) || errors.Is(err, actionexec.ErrPairingInvalidSuccess) {
-			err = pairingRecovery(err, errors.Is(err, actionexec.ErrPairingOutcomeUnknown), previouslyPaired)
+		if errors.Is(err, pairing.ErrPairingOutcomeUnknown) || errors.Is(err, pairing.ErrPairingInvalidSuccess) {
+			err = pairingRecovery(err, errors.Is(err, pairing.ErrPairingOutcomeUnknown), previouslyPaired)
 		}
 		return nil, none, "", err
 	}
@@ -105,7 +106,7 @@ func checkPairedRotation(lock *approval.OfflineLock, pending *localstate.SignalP
 }
 
 func (a *app) applySignalPairing(ctx context.Context, lock *approval.OfflineLock, u *vault.SignalPairUpdate,
-	pending *localstate.SignalPreparation, complete bool, journal, localBase string, target actionexec.SignalCheckTarget,
+	pending *localstate.SignalPreparation, complete bool, journal, localBase string, target pairing.SignalCheckTarget,
 	prompts *keychain.SignalPrompts, codeOrigin string, bearer keychain.Secret,
 	service *pairService,
 ) error {
@@ -260,7 +261,7 @@ func readLegacySignalConfig(dir string) (legacySignalConfig, error) {
 	return legacySignalConfig{collectorBindings(cfg)[cfg.KeychainAccount()], cfg.Person.Handle, selected, sha256.Sum256(body)}, nil
 }
 
-func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, target actionexec.SignalCheckTarget, legacy legacySignalConfig, service *pairService) error {
+func (a *app) pairLegacySignal(ctx context.Context, lock *approval.OfflineLock, target pairing.SignalCheckTarget, legacy legacySignalConfig, service *pairService) error {
 	dir := lock.Dir()
 	if _, err := localstate.Load(dir); err != nil {
 		return err
