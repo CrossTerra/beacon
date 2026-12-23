@@ -69,6 +69,9 @@ type app struct {
 	beforeSetupOriginSave func()
 	// afterActWaitCall runs after each status request of beacon act wait returns, before the deadline check.
 	afterActWaitCall func(call int)
+	// beforeRulesWrite and beforeRulesPropose run under the setup lock, just before beacon rules apply publishes a
+	// change or proposes one.
+	beforeRulesWrite, beforeRulesPropose func()
 
 	// interrupt cancels an in-flight send. Nil means the context passed to main does. main sets it to SIGINT only,
 	// so SIGTERM can finish the current send.
@@ -108,6 +111,10 @@ Commands:
   cursor reset  clear a source cursor so the next collect reads open state
   egress        print every host Beacon may contact under the current config
   rules check   validate the rules file and report rules that can never match
+  rules show    print a paired collector's applied rules (--private adds the private list)
+  rules edit    make editable copies of the applied rules and private list
+  rules apply   apply edited rules that send less, or propose ones that send more for passkey review
+  restrictions  list personal restriction confirmations, or remove one
   source add    store a read credential and enable a source (github, jira, hubspot, google, slack)
   source review repeat the open-state review of a paired source
   provider      inspect, validate, add or remove provider settings
@@ -161,11 +168,9 @@ func (a *app) main(ctx context.Context, args []string) int {
 	case "egress":
 		err = a.cmdEgress(rest)
 	case "rules":
-		if len(rest) == 0 || rest[0] != "check" {
-			fmt.Fprint(a.stderr, "usage: beacon rules check [--config PATH]\n")
-			return 2
-		}
-		err = a.cmdRulesCheck(rest[1:])
+		err = a.cmdRules(ctx, rest)
+	case "restrictions":
+		err = a.cmdRestrictions(rest)
 	case "source":
 		err = a.cmdSource(ctx, rest)
 	case "provider":

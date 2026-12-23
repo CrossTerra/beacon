@@ -203,7 +203,7 @@ Signal, without handing those services' credentials or unfiltered content to any
 | 18 | [Command permits for the OpenCode gate](phase-18.md) (DEC-112) | built; live use unverified. [Phase 21](phase-21.md) slice 4 removes it (DEC-128) | DEC-47, DEC-69, DEC-110 |
 | 19 | [The work loop](phase-19.md) (DEC-113 to DEC-116) | slices 1 to 3 built; injected instructions planned. [Phase 21](phase-21.md) slice 4 removes it (DEC-128) | 18, DEC-59, DEC-75, DEC-77 |
 | 20 | [The work grant: one approval per piece of work](phase-20.md) (DEC-117 to DEC-120) | proposed; not to be built (DEC-128) | 19, DEC-76, DEC-100 |
-| 21 | [Beacon is a collector only](phase-21.md) (DEC-128 to DEC-146) | slice 0 built (DEC-140); slices 1 to 11 proposed, with slice 4a (DEC-141 to DEC-145, 22 Dec 2026) | Signal plan 13.10 slice 1 (before slice 5) |
+| 21 | [Beacon is a collector only](phase-21.md) (DEC-128 to DEC-146) | slices 0 and 1 built (DEC-140, DEC-131, DEC-132); slices 2 to 11 proposed, with slice 4a (DEC-141 to DEC-145, 22 Dec 2026) | Signal plan 13.10 slice 1 (before slice 5) |
 
 Each phase gets its own plan file with goal, scope, out of scope, design notes, tests and an exit gate before work
 starts. Phase 1 is [`phase-1.md`](phase-1.md).

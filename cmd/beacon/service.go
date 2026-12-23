@@ -84,6 +84,14 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 	}
 	pass, passErr := service.ReadPass(cfg.StatePath())
 	fmt.Fprint(a.stdout, service.FormatPass(pass, passErr))
+	if dir, managed := localstate.PairedCollectorDir(cfg.Path); managed {
+		pending, err := localstate.PairedEditPending(dir, cfg, func() ([]byte, error) { return localstate.ReadPairedCollectorRules(dir) })
+		if err != nil {
+			fmt.Fprintln(a.stdout, "Edited rules: unreadable")
+		} else if pending {
+			fmt.Fprintln(a.stdout, "Edited rules: not applied (rules_not_applied). Run beacon rules apply.")
+		}
+	}
 	if !*cov {
 		return nil
 	}

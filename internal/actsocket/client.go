@@ -16,11 +16,11 @@ import (
 func Call(ctx context.Context, dir string, request approval.Object, wait time.Duration) ([]byte, error) {
 	frame, err := marshalFrame(request, FrameMax)
 	if err != nil {
-		return nil, err
+		return nil, NotSentError{err}
 	}
 	c, err := dial(ctx, dir)
 	if err != nil {
-		return nil, err
+		return nil, NotSentError{err}
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -54,6 +54,13 @@ func exchange(ctx context.Context, c *net.UnixConn, r *bufio.Reader, frame []byt
 	}
 	return line, nil
 }
+
+// NotSentError from Call means the request never reached the service: it could not be encoded or the socket
+// could not be reached. Any other error leaves it unknown whether the service received the request.
+type NotSentError struct{ Err error }
+
+func (e NotSentError) Error() string { return e.Err.Error() }
+func (e NotSentError) Unwrap() error { return e.Err }
 
 // ErrFrameTooLarge from Call means the request was refused before dialing the socket.
 var ErrFrameTooLarge = errors.New("the request is larger than one 256 KiB frame")

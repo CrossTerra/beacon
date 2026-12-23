@@ -140,6 +140,11 @@ evidence for the actual socket peer, not the MCP client name or anything Signal 
   window ([review](../internal/review/approve.go), [window eligibility](../internal/approval/window_dispatch.go)).
   The [rules handler](../internal/actionexec/rules.go) rechecks the frozen base under the local setup lock before
   claiming dispatch and publishing. This gate is for proposals; the owner also controls local setup and policy files.
+  [`beacon rules apply`](../cmd/beacon/rules_apply.go) applies an edit from an interactive terminal only when
+  [`rules.Describe`](../internal/rules/review.go) reports nothing that may send more or protect less, after `y`,
+  and only if the applied and edited files still match what it showed. Any other edit becomes an
+  `approval_required` `beacon.rules` proposal (DEC-142). A process running as you can answer the terminal prompt,
+  so it can narrow the filter but not widen it through Beacon.
 - **Playbook claims and decisions.** [`authorizePlaybook` and `finishPlaybook`](../internal/review/playbook.go) require a
   passkey session and a fresh, one-use assertion over the frozen claim, then record a local marker before sending.
   Neither the socket nor an approval window can confirm a claim. This controls what Beacon sends, not what Signal
@@ -717,8 +722,8 @@ the read so sign-in and sign-out can proceed.
     is sent. Confirmation checks the required restricted prefixes; the runner independently enforces property 9 on every send.
     DEC-66 authenticates the exact rules bytes with a digest inside the existing seal. Older sealed configs
     without that digest remain compatible until the next consented publication. Publication requires source
-    enrollment consent, typed reconsent for the unchanged starter policy, or an individual `beacon.rules`
-    assertion. Reconsent commits the opt-in, private list and rules pin in the same sealed config.
+    enrollment consent, typed reconsent for the unchanged starter policy, `y` in a terminal for an edit that only
+    sends less (`beacon rules apply`), or an individual `beacon.rules` assertion. Reconsent commits the opt-in, private list and rules pin in the same sealed config.
     A staged file cannot authorize a change: service
     startup and collector startup in send mode verify the seal and roll forward only a private stage whose bytes
     match the committed digest, under the setup lock. Read-back also requires the sealed rules digest and private
@@ -796,9 +801,10 @@ the read so sign-in and sign-out can proceed.
    are not recorded and the cursor stays. A pending body, or a refusal `beacon outbox retry --rejected` would resend,
    waits the same way, including after the source is gone. **Needs you** uses the same selection rule over
    locally known send candidates (including earlier restriction holds) to show only governing stems.
-   Its separate snapshot is display-only. Adding or removing a confirmation requires a passkey session and its
-   own fresh, one-use assertion. There is no socket operation for this, and no action approval itself confirms
-   a restriction. An unsandboxed run can still modify `personal-confirmations.json`; see
+   Its separate snapshot is display-only. Adding a confirmation requires a passkey session and its own fresh, one-use
+   assertion. Removing one can also be done with `beacon restrictions remove` in an interactive terminal, after
+   typing the exact prefix; removing only holds more. A lock file serializes the two writers. There is no socket
+   operation for this, and no action approval itself confirms a restriction. An unsandboxed run can still modify `personal-confirmations.json`; see
    [“An agent run is not a sandbox”](#known-limits).
    Upgrades start with no confirmations.
    See [browser review](go-approvals.md#confirm-personal-restrictions), [collector tests](../cmd/beacon/personal_restrictions_test.go),

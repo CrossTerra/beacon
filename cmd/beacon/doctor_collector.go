@@ -49,6 +49,9 @@ func (r *doctorReport) inspectCollector(dir string, managed bool, now time.Time)
 	if cfg.Mode == config.Send {
 		r.inspectPersonalRestrictions(collectorRestrictions(cfg))
 	}
+	if managed {
+		r.inspectRulesEdit(dir, cfg)
+	}
 	if cfg.Mode != config.Send || len(cfg.Sources) == 0 {
 		return // dry runs do not write coverage; old coverage may survive a mode change
 	}
@@ -183,4 +186,15 @@ func waitingPersonalRestrictions(store personalstate.Store) ([]string, string) {
 		}
 	}
 	return waiting, ""
+}
+
+// inspectRulesEdit reports edited rules the collector does not use yet. The config is not seal-checked here, so this
+// is a hint for the person, never a decision about what the collector runs.
+func (r *doctorReport) inspectRulesEdit(dir string, cfg *config.Config) {
+	pending, err := localstate.PairedEditPending(dir, cfg, func() ([]byte, error) { return doctorPrivateRead(cfg.RulesPath(), 1<<20) })
+	if err != nil {
+		r.finding("rules_edit_unknown", "person", "Check that the edited rules files are yours with mode 600, then run beacon rules apply, or beacon rules edit --reset to start again.", true)
+	} else if pending {
+		r.finding("rules_not_applied", "person", "Run beacon rules apply to review and apply the edited rules, or beacon rules edit --reset to discard them.", false)
+	}
 }
