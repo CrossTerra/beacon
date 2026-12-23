@@ -157,6 +157,10 @@ func gmailRulesRefusal(err error) error {
 	return nil
 }
 
+// CheckPairedRules checks rules and a private list (in c) against the paired collector's sources and Gmail consent.
+// It refuses with an approval.Refusal whose Detail explains why.
+func CheckPairedRules(c *config.Config, f *rules.File) error { return checkProposedRules(c, f) }
+
 func checkProposedRules(c *config.Config, f *rules.File) error {
 	if err := checkRulesForSources(c, f); err != nil {
 		return err
@@ -202,8 +206,9 @@ func (h *rulesHandler) Resolve(ctx context.Context, p approval.Proposal) (approv
 	if err != nil {
 		return approval.Resolved{}, approval.Refusal{Code: "collector_unavailable", Detail: "Beacon could not read the current sending rules."}
 	}
-	diff := describeRulesChange(before, next, c.Seal.Owner, list)
-	addUnchangedRulesSummary(&diff)
+	described := rules.Describe(before, next, c.Seal.Owner, list)
+	described.AddUnchangedSummary()
+	diff := approval.RulesReview{Changes: described.Changes, Widens: described.Widens, PrivateChanges: described.PrivateChanges}
 	diff.PrivateBefore = privateCounts(c.Seal.Owner)
 	diff.PrivateAfter = privateCounts(list)
 	if h.supervised != nil && h.supervised() {

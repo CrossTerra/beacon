@@ -191,8 +191,11 @@ source's pass; a personal source's `withheld:` line stays until that source's ne
 The record notes which sources had rows left out, and each clears when that source's next pass is recorded. A
 failure, or a pass interrupted before it accounts for withheld items, keeps them; omissions past 64 sources clear only after a pass of every
 source.
-Status, the collector and the assistant digests read `pass.json` only as a private regular file owned by you; a
+Status and the collector read `pass.json` only as a private regular file owned by you; a
 link, FIFO or shared file reads as unreadable.
+For a paired collector it adds `Edited rules: not applied (rules_not_applied)` while
+[edited rules](rules.md#change-rules-on-a-paired-collector) differ from the applied policy, or
+`Edited rules: unreadable`.
 
 `held:` lines count the whole local hold queue after the last send pass: the total, then one line per source and
 reason (`held: gmail prefix_unconfirmed 3`). Reasons are `hold` (a hold rule), `body_needs_seal`,
@@ -263,6 +266,10 @@ The list is a snapshot, not a live Signal check; it appears in `notices` in `--j
 status. An unreadable or corrupt confirmation file instead produces `personal_confirmations_unknown`; an
 unreadable or corrupt restriction snapshot produces `personal_restrictions_unknown`. If the local Signal
 binding cannot be verified, Doctor reports `binding_missing` instead (exit 2 for these findings).
+For a paired collector, `rules_not_applied` means [edited rules](rules.md#change-rules-on-a-paired-collector) differ
+from the applied policy (exit 1); `rules_edit_unknown` means the edited files could not be read, for example because
+one is not mode 600 (exit 2). Doctor compares them with the unverified managed config, so this is a hint, not a check
+of what the collector runs.
 For agent runs it checks the configured or locally discovered OpenCode executable with `--version` in a
 disposable home. Discovery searches the terminal's `PATH`, which may differ from the service's. Doctor does
 not inspect OpenCode configuration or provider sign-in. If `agent-runs.json` is invalid, Doctor reports the
@@ -386,6 +393,30 @@ classifier would be listed here (DEC-7); there is none until Phase 6. Beacon's t
 Validates the rules file and reports rules that can never match, personal bodies without `seal` (DEC-32), seals no
 personal subject can take, and, as warnings, plaintext personal content in `send` rules (DEC-36). See
 [`rules.md`](rules.md#beacon-rules-check).
+
+## `beacon rules show`, `edit` and `apply`
+
+For a paired collector (`--state-dir DIR` for a nondefault installation). See
+[Change rules on a paired collector](rules.md#change-rules-on-a-paired-collector).
+
+- `beacon rules show [--private]` prints the applied rules, a summary of each rule and the private list's counts.
+  `--private` adds the entries and works only in an interactive terminal. It says when edited rules are not applied.
+- `beacon rules edit [--reset]` copies the applied policy to `signal-collector/edit/rules.yaml` and `private.yaml`,
+  unless an edit exists, and prints the paths. `--reset` replaces an existing edit.
+- `beacon rules apply [--propose-again]` needs an interactive terminal. It checks the edit and lists the changes. A
+  change that only sends less applies after `y`. A change that may send more or protect less is never applied here:
+  after `y` it is proposed as a `beacon.rules` action that needs your passkey, and the review link is printed.
+  Running it again reports the open proposal instead of making another. `--propose-again` makes a new proposal when
+  Beacon could not record whether an earlier one was made. Exit 1 means nothing was applied or proposed, or the
+  outcome is unknown, as the message says.
+
+## `beacon restrictions`
+
+`beacon restrictions [--config PATH]` lists personal restriction prefixes you confirmed (personal items under them
+can be sent) and those waiting for confirmation (held). Confirming lets personal items leave, so it needs your
+passkey on the review page (DEC-142). `beacon restrictions remove PREFIX` takes a confirmation away in an
+interactive terminal, after you type the exact prefix; matching personal items are held again from the
+collector's next check.
 
 ## `beacon provider`
 

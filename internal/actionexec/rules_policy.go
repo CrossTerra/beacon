@@ -5,9 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/CrossTerra/beacon/internal/approval"
@@ -57,7 +55,7 @@ func (h *rulesHandler) Show(ctx context.Context) (approval.Object, error) {
 	}
 	emailText := slices.ContainsFunc(c.Sources, func(s config.Source) bool { return s.Kind == "gmail" && s.EmailText })
 	return approval.Object{"rules_yaml": string(body), "base": h.publicBase(base), "pin_status": pin,
-		"summary": summarizeRules(file), "email_text_on": emailText}, nil
+		"summary": rules.Summarize(file), "email_text_on": emailText}, nil
 }
 
 // Do not expose the unkeyed journal base: with the YAML it
@@ -66,28 +64,6 @@ func (h *rulesHandler) publicBase(base string) string {
 	m := hmac.New(sha256.New, h.mcpBaseKey[:])
 	m.Write([]byte(base))
 	return hex.EncodeToString(m.Sum(nil))
-}
-
-func summarizeRules(file *rules.File) string {
-	var summary strings.Builder
-	summary.WriteString("The first matching rule wins. Unmatched items and items under a never-send rule are not sent. Held items stay on this machine until approved. Only the listed fields and Beacon's event envelope can go to Signal. The private list is checked here and can raise protection or hold an item; the list and what matched it are not sent to Signal. Paired Gmail reads headers by default. Email text requires terminal opt-in, a sealed body rule and a nonempty private list.")
-	for _, r := range file.Rules {
-		fmt.Fprintf(&summary, "\n%q: %s", r.Name, ruleTier(r.Tier))
-		if r.Tier != rules.Never {
-			fmt.Fprintf(&summary, "; %s", ruleSeal(r.Seal))
-			if len(r.Fields) != 0 {
-				fmt.Fprintf(&summary, "; fields: %s", strings.Join(r.Fields, ", "))
-			}
-			if len(r.State) != 0 {
-				fmt.Fprintf(&summary, "; state fields: %s", strings.Join(r.State, ", "))
-			}
-			if len(r.Plain) != 0 {
-				fmt.Fprintf(&summary, "; left unsealed: %s", strings.Join(r.Plain, ", "))
-			}
-		}
-		fmt.Fprintf(&summary, ". Matches when %s.", ruleMatch(r.Match))
-	}
-	return summary.String()
 }
 
 func (h *rulesHandler) PrepareProposal(ctx context.Context, edit approval.Object) (params approval.Object, summary, widens []string, err error) {
@@ -164,14 +140,14 @@ func (h *rulesHandler) PrepareProposal(ctx context.Context, edit approval.Object
 	params = approval.Object{"base": base, "rules": body, "private": string(private)}
 	// Do not disclose which entries existed, including via a no-op refusal
 	// or private diff counts. Only the owner review sees what actually changed.
-	diff := describeRulesChange(before, next, seal.OwnerList{}, seal.OwnerList{})
+	diff := rules.Describe(before, next, seal.OwnerList{}, seal.OwnerList{})
 	if !add.Empty() || !remove.Empty() {
 		diff.Changes = append(diff.Changes, "Private-list edits were requested and may change protection. Check the exact changes in Beacon review.")
 	}
 	if !remove.Empty() {
 		diff.Widens = append(diff.Widens, "Removing private entries may reduce protection for matching items.")
 	}
-	addUnchangedRulesSummary(&diff)
+	diff.AddUnchangedSummary()
 	return params, diff.Changes, diff.Widens, nil
 }
 

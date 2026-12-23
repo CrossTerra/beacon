@@ -1347,10 +1347,11 @@ in order.
 
 ## Paired collector rules
 
-`beacon.rules` changes what an accepted paired collector sends. The [local MCP rules tools](commands.md#beacon-mcp)
-use an opaque base and do not show private-list entries or counts. Beacon expands explicit additions or removals
-inside the service without revealing which entries matched. Owners managing the exact policy can use the local proposal
-socket (`beacon act propose`) with the normal `type`, `agent` and `reason` fields. The required `params` for
+`beacon.rules` changes what an accepted paired collector sends. [`beacon rules apply`](rules.md#change-rules-on-a-paired-collector)
+proposes one, with `approval_required`, for an edit that may send more or protect less. The socket's `rules-propose`
+operation uses an opaque base and does not show private-list entries or counts; Beacon expands explicit additions or
+removals inside the service without revealing which entries matched. Owners managing the exact policy can also use
+the local proposal socket (`beacon act propose`) with the normal `type`, `agent` and `reason` fields. The required `params` for
 that direct form (and the materialized private journal record) are:
 
 - `rules`: the complete replacement YAML as a string, up to 32,000 Unicode characters.
@@ -1361,7 +1362,7 @@ that direct form (and the materialized private journal record) are:
   JSON for the current `seal.owner` (omit empty lists). The digest is over those concatenated bytes. It is not
   `rules_sha256`, which covers only the rules file. A stale base must be proposed again from the current policy.
 
-MCP intake checks the current base, enabled sources and Gmail consent before queuing. The current private list
+`rules-propose` intake checks the current base, enabled sources and Gmail consent before queuing. The current private list
 plus all additions must fit within 8,000 JSON bytes before deduplication or removals. Intake does not check whether
 the edits would empty the list. Paired Gmail body rules require prior terminal opt-in and a nonempty private list;
 the nonempty check runs at review and apply. A rules approval cannot grant Google access. Sign in with your passkey
@@ -1942,7 +1943,9 @@ but it puts `thread` rather than `winton` in the owner position. That subject st
 gets a confirmation card for it. Verify any reported restriction separately
 before confirming: the card is a report, not proof of who can read the data. Sign in with your passkey and
 choose **Review local confirmation**, then **Confirm with passkey**. To remove one, expand **Locally confirmed
-personal restrictions** and choose **Review removal**, even if Signal no longer reports it restricted.
+personal restrictions** and choose **Review removal**, even if Signal no longer reports it restricted. You can
+also remove one in a terminal with [`beacon restrictions remove PREFIX`](commands.md#beacon-restrictions), which
+asks you to type the prefix; `beacon restrictions` lists both kinds.
 
 Both changes require a fresh, user-verified assertion with the usual review session, origin and CSRF checks.
 The two-minute, single-use challenge binds the exact prefix, change, Signal pairing and review session, origin

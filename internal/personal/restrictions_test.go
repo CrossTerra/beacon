@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/CrossTerra/beacon/internal/localstate"
 )
@@ -81,5 +82,40 @@ func TestObserveDiscardsLegacyAndShadowedCards(t *testing.T) {
 		if seen, err := s.Observed(); err != nil || !slices.Equal(seen, tc.want) {
 			t.Errorf("observed %v, %v for %v, want %v", seen, err, tc.prefixes, tc.want)
 		}
+	}
+}
+
+// Two processes change confirmations: the review service confirms and beacon restrictions removes. Each holds the
+// lock across its read and write, so neither loses the other's change.
+func TestSetConfirmedSerializesWriters(t *testing.T) {
+	dir, err := localstate.Dir(filepath.Join(t.TempDir(), "state"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := Binding{Origin: "https://signal.example", Person: "person-one", Handle: "owner"}
+	s := Store{Dir: dir, Binding: binding}
+	if err := s.SetConfirmed("gmail:", true); err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	first := s
+	first.afterConfirmLock = func() { close(locked); <-release }
+	done := make(chan error, 2)
+	go func() { done <- first.SetConfirmed("calendar:", true) }()
+	<-locked
+	go func() { done <- s.SetConfirmed("gmail:", false) }()
+	select {
+	case err := <-done:
+		t.Fatalf("a second writer finished while the first held the lock: %v", err)
+	case <-time.After(time.Second):
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stems, err := s.Confirmed(); err != nil || !slices.Equal(stems, []string{"calendar:"}) {
+		t.Fatalf("confirmations after both writers: %v %v", stems, err)
 	}
 }

@@ -1,6 +1,6 @@
 # Phase 21 — Beacon is a collector only
 
-**Status:** slice 0 built (DEC-140); slices 1 to 11 proposed. DEC-128 to DEC-147; DEC-141 to DEC-147 amend the
+**Status:** slices 0 and 1 built (DEC-140, DEC-131, DEC-132); slices 2 to 11 proposed. DEC-128 to DEC-147; DEC-141 to DEC-147 amend the
 plan for the web page (22 Dec 2026). Coordinated with
 [Signal plan 13.10](https://github.com/CrossTerra/signal/blob/main/plans/phase-13/13.10-no-asks.md),
 which removes asks, agent questions and the approval app from Signal. Done in slices 1 to 10, then slice 4a (the
@@ -165,10 +165,10 @@ The collector uses these from approval packages; each moves before its old home 
 Today the paired collector refuses to run if `rules.yaml` differs from the pinned hash, and only a passkey-approved
 `beacon.rules` proposal can change the pin. With approvals gone, the person edits rules directly:
 
-1. The person edits `signal-collector/rules.yaml` and, for the private list, an owner-only `private.yaml` beside it
-   (today the list lives only inside the sealed config).
-2. The collector always runs the **last applied** policy, kept as a separate pinned copy. An edit never stops
-   collection, and never takes effect until it is applied.
+1. The person edits copies: `beacon rules edit` writes `signal-collector/edit/rules.yaml` and, for the private list,
+   an owner-only `signal-collector/edit/private.yaml` (the applied list lives only inside the sealed config).
+2. The collector always runs the **last applied** policy, the pinned `signal-collector/rules.yaml` and sealed config.
+   An edit never stops collection, and never takes effect until it is applied.
 3. `beacon rules apply` takes the setup lock, parses and checks the edited files (the same checks as today: rule
    grammar, sources, Gmail body rules need a nonempty private list), and prints what changed: rules that start
    sending, fields and state added, seals lowered, exceptions made plain, private entries added or removed. These
@@ -323,7 +323,13 @@ pin.
 
 ### Slice 1 — Terminal rules and restrictions (DEC-131, DEC-132)
 
-The replacements land first, while approvals still work, so the owner can switch before anything is removed.
+Built. The replacements land first, while approvals still work, so the owner can switch before anything is removed.
+`rules_diff` moved to `internal/rules` as `rules.Describe` and `rules.Summarize`; the `rules_policy` handler methods
+stay with the socket's `rules-show` and `rules-propose` until slice 7. Two choices made while building it: removing
+or reordering a rule, and a rule newly asking you (which sends the item's due date and priority), count as possibly
+sending more, so the terminal applies neither; and a test fails when a rules or private-list field is added until
+`rules.Describe` classifies it. A widening proposal is recorded in `signal-collector/edit/proposal.json` before it
+is made, so running apply again finds it, and a stop before its reply is recorded is reported as unknown.
 
 - `beacon rules apply` (narrowing in the terminal; widening proposed as `beacon.rules` for passkey review until slice
   4a), `beacon rules show`, the applied copy, the editable private list, `rules_not_applied`.

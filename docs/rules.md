@@ -5,13 +5,10 @@ item. An item no rule matches is `never` (DEC-3). The parser rejects unknown key
 
 ## Write and review rules
 
-For the paired collector, use a consented source enrollment, terminal Gmail reconsent for the starter rule, or a
-local [`beacon.rules` proposal](go-approvals.md#paired-collector-rules).
-Do not edit the managed `rules.yaml` or `config.yaml` in place. When **Change what Beacon sends** opens, use
-**Resolve and review** to see what changes, what may send more or protect less, and the exact YAML and private list.
-Those warnings are a comparison of policies, not a preview of live items. Pending entries in the collector outbox
-can still send their stored bytes; tightening rules does not rewrite or recall them. Ordinary unmanaged rule files
-and fixture configs can still be edited and checked as described below.
+For the paired collector, edit copies of its rules and private list and apply them with `beacon rules apply`, as
+described in [Change rules on a paired collector](#change-rules-on-a-paired-collector). Source enrollment and
+terminal Gmail reconsent also change the starter rule. Do not edit the managed `rules.yaml` or `config.yaml` in
+place. Ordinary unmanaged rule files and fixture configs can still be edited and checked as described below.
 
 1. Start at `never` (`rules: []` gives every item that default). Ask the person which changes matter and who may
    see each field. Use the configured source name and narrow matches on type, repository, sender or channel.
@@ -197,6 +194,42 @@ the callers the level allows (Signal DEC-250 to DEC-254). Beacon handles no keys
 
 `beacon explain` shows an item's level and what raised it. The log counts sealed and raised items and never says why.
 [`examples/rules-sealed.yaml`](../examples/rules-sealed.yaml) is a worked example.
+
+## Change rules on a paired collector
+
+The paired collector always runs the last applied policy: `signal-collector/rules.yaml` and the private list in its
+sealed `config.yaml`, both pinned (DEC-66). An edit never stops collection and takes effect only when applied
+(DEC-131).
+
+1. `beacon rules edit` copies the applied policy to `signal-collector/edit/rules.yaml` and
+   `signal-collector/edit/private.yaml` and prints their paths. Both are private (mode 600). `private.yaml` has the
+   shape of `seal.owner`: `words` (strings, or `{exact: TEXT}` for a case-sensitive word), `senders` (lowercase
+   addresses or domains) and `labels`. An existing edit is kept; `--reset` replaces it with the applied policy.
+2. Edit the files. `beacon status` prints `rules_not_applied` and `beacon doctor` reports it until the edit is applied
+   or reset. `beacon rules show` prints the applied rules and the private list's counts; `--private` also prints the
+   entries, in an interactive terminal only.
+3. Run `beacon rules apply` in an interactive terminal. It checks the edited files as a rules change is checked today
+   (rule grammar, configured sources and their fields, Gmail consent, and a nonempty private list for Gmail body
+   rules), then lists what changes and what may send more or protect less.
+   - A change that only sends less (no warnings) applies after you answer `y`. Beacon checks again, under the
+     collector setup lock, that the applied and edited files are the ones it showed you, then publishes with the
+     same stage, commit and rename as an approved change. The supervised collector reloads on its next pass.
+   - A change that may send more or protect less is never applied from the terminal (DEC-142). Beacon offers to
+     propose it as a [`beacon.rules` action](go-approvals.md#paired-collector-rules) that needs your passkey, and
+     prints the review link. It is applied only if you approve it there, and the approved change publishes to the
+     applied policy. Running `beacon rules apply` again finds the same proposal while it is open. If Beacon stopped
+     before it recorded the service's reply, it says a proposal may already be waiting; check **Needs you**, or use
+     `--propose-again` to make a new one.
+
+The warnings compare policies; they do not preview live items. Removing or reordering a rule counts as possibly
+sending more, because a later rule may then match. Pending entries in the collector outbox still send their stored
+bytes; tightening rules does not rewrite or recall them. If a source enrollment or reconsent changes the applied
+rules after you made an edit, `beacon rules apply` shows the edit against the new policy; `beacon rules edit --reset`
+starts again from it.
+
+The terminal prompt checks presence only as far as a terminal can: a process running as you in a pseudo-terminal
+can answer it, so it is limited to changes that send less. The pin catches edits made outside Beacon's commands; like
+the seal, it does not stop a process running as you that reads the vault key ([trust model](trust-model.md)).
 
 ## `beacon rules check`
 

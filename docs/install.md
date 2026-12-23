@@ -446,8 +446,9 @@ If you decline the local change after granting access in Google, you can revoke 
 but that also revokes the earlier headers-only grant for the same OAuth client.
 
 The service uses the separate private `signal-collector/` directory once its config is in send mode. Do not
-edit its `config.yaml` or `rules.yaml`. Use a consented source enrollment, the terminal reconsent path above, or a
-[passkey-approved rules change](go-approvals.md#paired-collector-rules).
+edit its `config.yaml` or `rules.yaml`. Use a consented source enrollment, the terminal reconsent path above, or
+[`beacon rules edit` and `beacon rules apply`](rules.md#change-rules-on-a-paired-collector); a change that may send
+more needs a [passkey-approved rules change](go-approvals.md#paired-collector-rules).
 Older paired configs without a rules pin still load; the next approved publication adds it. If you see
 `rules.yaml changed outside an approved change`, restore the last approved exact file from a trusted copy;
 do not remove the pin or try to bypass it. Beacon finishes an interrupted change only if the staged rules match

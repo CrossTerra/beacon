@@ -1,4 +1,4 @@
-package actionexec
+package rules
 
 import (
 	"fmt"
@@ -6,17 +6,22 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CrossTerra/beacon/internal/approval"
-	"github.com/CrossTerra/beacon/internal/rules"
 	"github.com/CrossTerra/beacon/internal/seal"
 )
 
+// Review describes a change to the rules and private list. Widens lists each change that may send more or protect
+// less. These are warnings about possible widening, not a claim to have tested what real items match.
+type Review struct {
+	Changes, Widens []string
+	PrivateChanges  []string // exact entries; show them only to the owner
+}
+
 // Compare policy by rule name and order, not YAML formatting. These are warnings
 // about possible widening, not a claim to have tested what real items match.
-func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (diff approval.RulesReview) {
+func Describe(old, next *File, before, after seal.OwnerList) (diff Review) {
 	change := func(format string, args ...any) { diff.Changes = append(diff.Changes, fmt.Sprintf(format, args...)) }
 	widen := func(format string, args ...any) { diff.Widens = append(diff.Widens, fmt.Sprintf(format, args...)) }
-	prior, upcoming := map[string]*rules.Rule{}, map[string]*rules.Rule{}
+	prior, upcoming := map[string]*Rule{}, map[string]*Rule{}
 	for _, r := range old.Rules {
 		prior[r.Name] = r
 	}
@@ -36,13 +41,13 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 		prev := prior[r.Name]
 		if prev == nil {
 			change("Added %q at position %d: %s when %s.", r.Name, r.Index, ruleTier(r.Tier), ruleMatch(r.Match))
-			if r.Tier != rules.Never {
-				if r.Tier != rules.Send {
+			if r.Tier != Never {
+				if r.Tier != Send {
 					change("%q uses %s protection.", r.Name, ruleSeal(r.Seal))
 				}
 				widen("New rule %q can %s.", r.Name, ruleTier(r.Tier))
 			}
-			prev = &rules.Rule{Tier: rules.Never, Seal: r.Seal}
+			prev = &Rule{Tier: Never, Seal: r.Seal}
 		} else {
 			newOrder = append(newOrder, r.Name)
 			from, to := ruleMatch(prev.Match), ruleMatch(r.Match)
@@ -52,18 +57,18 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 			}
 			if prev.Tier != r.Tier {
 				change("%q changes from %s to %s.", r.Name, ruleTier(prev.Tier), ruleTier(r.Tier))
-				if r.Tier == rules.Send || prev.Tier == rules.Never && r.Tier == rules.Hold {
+				if r.Tier == Send || prev.Tier == Never && r.Tier == Hold {
 					widen("%q changes from %s to %s.", r.Name, ruleTier(prev.Tier), ruleTier(r.Tier))
 				}
 			}
 		}
-		if prev.Tier != rules.Send && r.Tier == rules.Send {
+		if prev.Tier != Send && r.Tier == Send {
 			widen("%q will send. Protection: %s. Fields: %s. State fields: %s.", r.Name, ruleSeal(r.Seal), fieldList(r.Fields), fieldList(r.State))
 			if len(r.Plain) != 0 {
 				widen("%q leaves these fields unsealed: %s.", r.Name, fieldList(r.Plain))
 			}
 		}
-		if prev.Tier != rules.Never && r.Tier != rules.Never && prev.Seal != r.Seal {
+		if prev.Tier != Never && r.Tier != Never && prev.Seal != r.Seal {
 			change("%q changes protection from %s to %s.", r.Name, ruleSeal(prev.Seal), ruleSeal(r.Seal))
 			if seal.Level(r.Seal).Rank() < seal.Level(prev.Seal).Rank() {
 				widen("%q lowers protection from %s to %s.", r.Name, ruleSeal(prev.Seal), ruleSeal(r.Seal))
@@ -76,7 +81,7 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 			{"fields", prev.Fields, r.Fields}, {"state fields", prev.State, r.State}, {"fields left unsealed", prev.Plain, r.Plain},
 		} {
 			if added := addedEntries(part.old, part.next); len(added) > 0 {
-				if slices.Contains(added, rules.FieldBody) && part.label == "fields" {
+				if slices.Contains(added, FieldBody) && part.label == "fields" {
 					widen("%q adds the full text (body).", r.Name)
 				}
 				widen("%q adds %s: %s.", r.Name, part.label, strings.Join(added, ", "))
@@ -84,6 +89,9 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 			if removed := addedEntries(part.next, part.old); len(removed) > 0 {
 				change("%q removes %s: %s.", r.Name, part.label, strings.Join(removed, ", "))
 			}
+		}
+		if prev.Ask == "" && r.Ask != "" && r.Tier != Never {
+			widen("%q asks you for attention, which also sends the item's due date and priority.", r.Name)
 		}
 		if prev.Ask != r.Ask || prev.Priority != r.Priority {
 			if r.Ask == "" {
@@ -137,9 +145,9 @@ func describeRulesChange(old, next *rules.File, before, after seal.OwnerList) (d
 	return diff
 }
 
-// Call after adding any proposal-specific summary, so an intentionally
+// AddUnchangedSummary is called after adding any proposal-specific summary, so an intentionally
 // redacted diff is not mistaken for an unchanged policy.
-func addUnchangedRulesSummary(diff *approval.RulesReview) {
+func (diff *Review) AddUnchangedSummary() {
 	if len(diff.Changes) == 0 && len(diff.Widens) == 0 {
 		diff.Changes = []string{"No change to what the rules match, send or protect was detected."}
 	}
@@ -181,11 +189,11 @@ func privateEntryDisplay(kind, entry string) string {
 	return fmt.Sprintf("%q", entry)
 }
 
-func ruleTier(t rules.Tier) string {
+func ruleTier(t Tier) string {
 	switch t {
-	case rules.Send:
+	case Send:
 		return "send automatically"
-	case rules.Hold:
+	case Hold:
 		return "hold for review"
 	default:
 		return "never send"
@@ -203,15 +211,15 @@ func ruleSeal(s string) string {
 	}
 }
 
-func ruleMatch(m rules.Match) string {
+func ruleMatch(m Match) string {
 	var parts []string
-	appendMatch := func(label string, value *rules.Matcher) {
+	appendMatch := func(label string, value *Matcher) {
 		if value != nil {
 			op := "is"
 			switch value.Kind {
-			case rules.Glob:
+			case Glob:
 				op = "matches wildcard"
-			case rules.Regex:
+			case Regex:
 				op = "matches expression"
 			}
 			parts = append(parts, fmt.Sprintf("%s %s %q", label, op, value.Pattern))
@@ -241,4 +249,27 @@ func ruleMatch(m rules.Match) string {
 		return "anything matches"
 	}
 	return strings.Join(parts, " and ")
+}
+
+// Summarize describes a rules file in plain sentences, one line per rule.
+func Summarize(file *File) string {
+	var summary strings.Builder
+	summary.WriteString("The first matching rule wins. Unmatched items and items under a never-send rule are not sent. Held items stay on this machine until approved. Only the listed fields and Beacon's event envelope can go to Signal. The private list is checked here and can raise protection or hold an item; the list and what matched it are not sent to Signal. Paired Gmail reads headers by default. Email text requires terminal opt-in, a sealed body rule and a nonempty private list.")
+	for _, r := range file.Rules {
+		fmt.Fprintf(&summary, "\n%q: %s", r.Name, ruleTier(r.Tier))
+		if r.Tier != Never {
+			fmt.Fprintf(&summary, "; %s", ruleSeal(r.Seal))
+			if len(r.Fields) != 0 {
+				fmt.Fprintf(&summary, "; fields: %s", strings.Join(r.Fields, ", "))
+			}
+			if len(r.State) != 0 {
+				fmt.Fprintf(&summary, "; state fields: %s", strings.Join(r.State, ", "))
+			}
+			if len(r.Plain) != 0 {
+				fmt.Fprintf(&summary, "; left unsealed: %s", strings.Join(r.Plain, ", "))
+			}
+		}
+		fmt.Fprintf(&summary, ". Matches when %s.", ruleMatch(r.Match))
+	}
+	return summary.String()
 }
