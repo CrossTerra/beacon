@@ -64,10 +64,16 @@ func newCompassFixture(t *testing.T) *compassFixture {
 	return f
 }
 
-// RoundTrip answers for GitHub and lets the fake Slack through. The guard in front of it refuses every other host.
+// RoundTrip answers for GitHub and lets the fake Slack through. Signal is on the guard's list of allowed hosts, so this
+// is what fails the test if beacon compass ever contacts it.
+// Non-Signal fixture: beacon compass must reach only Slack and GitHub, and any other host fails the test.
 func (f *compassFixture) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host != "api.github.com" {
+	if "http://"+r.URL.Host == f.slack.URL {
 		return http.DefaultTransport.RoundTrip(r)
+	}
+	if r.URL.Host != "api.github.com" {
+		f.Errorf("beacon compass contacted %s", r.URL.Host)
+		return nil, errors.New("not a host beacon compass may contact")
 	}
 	if r.Method != http.MethodGet {
 		f.Errorf("%s %s: Beacon only reads", r.Method, r.URL)
