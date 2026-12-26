@@ -535,12 +535,28 @@ the read so sign-in and sign-out can proceed.
 | Each source's coverage, from the running agent while it holds the lease (DEC-42): a heartbeat lease per source (your handle, the source's name, the instance id, a time to live) and, when it changes, a `beacon.coverage` snapshot on `beacon:coverage:<handle>:<source>`: status, fixed reason codes, times, counts and flags, never an item, a key, an id, a name or an error's text | `coverage.json` beyond what a snapshot carries: how long each collect took, and when the machine slept |
 | An active collector holding the send lease appends and sends `beacon.status` on `beacon:status:<handle>` when the build or source-health summary changes, at most once per five minutes. It contains build facts, check time, and source counts by status | Source names and content are not included in this build snapshot; no rules, credentials or paths are sent |
 
+## The local Compass (DEC-148)
+
+[`beacon compass`](commands.md#beacon-compass) hands what it reads from Slack and GitHub to the `compass` program on the
+same machine, in full: message text, names, direct messages and private channels included. Rules, projection, sealing,
+`seal.owner` and personal restrictions do not apply to it. It runs only when you start it; `beacon run` and
+`beacon serve` never do. It does not contact Signal, and reaches only the hosts of the sources it reads.
+
+- Beacon passes the items on standard input, never in arguments, and gives the program no environment but `HOME`. No
+  credential goes with them.
+- The program is the `compass` first on `PATH`, or the one `--compass` names. Beacon does not verify it. Anything that
+  can replace it as you can already read what you can.
+- Compass keeps the text in a database only your user can read. That does not stop a program running as you. An agent
+  that reads Compass sends what it reads to its model provider: that is outside Beacon, and no Beacon rule limits it.
+- Beacon prints and reports counts and fixed codes, never item content.
+
 ## Properties
 
 1. **Default deny.** An item with no matching `send` or `hold` rule is dropped. Adding a source sends nothing
    until a rule names it. A rule condition with no value is an error, not "match anything". Code that sends
    collector item content must go through the rules engine and the projection. The collector's rules do not
-   filter the approval record or MCP forwarding paths.
+   filter the approval record or MCP forwarding paths, or [`beacon compass`](#the-local-compass-dec-148), which sends
+   nothing off the machine.
    [Resolution events](events.md#resolution-events) contain no collected fields. They require an opt-in asking
    rule and a delivered, locally open ask from Beacon's own outbox. Beacon closes only when the source's
    resolution is strictly later than the ask's own timestamp; an edit, an earlier resolution, or a tie does not

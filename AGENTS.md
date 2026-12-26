@@ -32,6 +32,7 @@ Read this file first. Before writing code, read [`plans/README.md`](plans/README
 | Change installation or the service | [Install and service controls](docs/install.md), [supervision](docs/supervision.md) |
 | Change configuration | [Configuration](docs/configuration.md) |
 | Change items or events | [Events](docs/events.md) |
+| Change what the local Compass gets | [`beacon compass`](docs/commands.md#beacon-compass), [trust model](docs/trust-model.md#the-local-compass-dec-148) |
 | Develop, test, or run gates | [Development](docs/development.md) |
 | Audit Beacon or find evidence for a guarantee | [Audit brief](docs/audit.md), [trust model](docs/trust-model.md), [fixture environments](docs/development.md#fixture-environments) |
 | Trace a flow or identify a component or trust boundary | [Architecture](docs/architecture.md), [what crosses the boundary](docs/trust-model.md#what-crosses-the-boundary) |
