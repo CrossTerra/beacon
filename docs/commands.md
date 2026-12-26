@@ -322,6 +322,31 @@ None of these commands read run output, the outbox, or vaults.
 tokens. It needs no passkey. It does not quit the service, cancel individual approvals, or stop work already approved.
 If there is no open window, it succeeds without recording another end.
 
+## `beacon compass`
+
+Reads each configured Slack and GitHub source into [Compass](https://github.com/CrossTerra/compass), a record that stays
+on this machine. It gives Compass everything the source reads, with full text. Rules decide what reaches Signal, not
+what reaches Compass; see [the trust model](trust-model.md#the-local-compass-dec-148) first.
+
+```sh
+beacon compass --once
+beacon compass
+```
+
+- `--once` reads each source once and exits, with a non-zero code if one failed. Without it, each source is read at its
+  own [interval](configuration.md) until you stop the command. Nothing starts it for you.
+- `--compass PATH` names the program. The default is `compass` on `PATH`.
+- It uses the collector's config and read credentials, and works in either `mode`. It writes none of the collector's
+  state: `beacon run` keeps its own cursors, and running both reads each service twice against the same rate limits.
+- Compass keeps the position each read starts from. The first read is the source's usual first window: 7 days of Slack,
+  and open pull requests. It goes in as history. Later, anything that happened more than a day before the last read,
+  such as a channel's past when you join it, goes in as history too.
+- An edited message is saved as another version if a later read returns it. Beacon rereads only recent messages, so it
+  misses most later edits. It notices a deletion only of a message that addressed you, for 7 days.
+- Pull request descriptions, attachments and files are not read.
+- Each pass prints a line of counts. When a source can't be read, Compass is told so with a fixed code and keeps its
+  position. Limits and gaps in a read are reported to Compass too, so its `status` shows them.
+
 ## `beacon explain KEY`
 
 Shows, for one item key: its source, subject and type; the rule that matched and its line, or the default; the

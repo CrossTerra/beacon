@@ -95,6 +95,8 @@ type app struct {
 	google googleEndpoints
 	// slackBase replaces https://slack.com. Tests set it.
 	slackBase string
+	// compassExec replaces running the compass program. Tests set it.
+	compassExec func(ctx context.Context, path string, stdin []byte, args ...string) ([]byte, error)
 }
 
 type googleEndpoints struct {
@@ -108,6 +110,7 @@ Commands:
   init          write a collector config and rules, and store its Signal key in the unattended vault
   key set       replace the collector's Signal key after Signal accepts it
   run           collect, apply rules and projection; print what would be sent (dry run), or send
+  compass       read Slack and GitHub into the local Compass program, with full text and no rules
   explain KEY   show the matching rule, the classifier's answer and the exact body for one item
   outbox        list what was sent, with keys, times and Signal event ids
   outbox retry  re-project rejected events Signal did not store, and send them (--rejected)
@@ -158,6 +161,8 @@ func (a *app) main(ctx context.Context, args []string) int {
 		err = a.cmdKey(ctx, rest)
 	case "run":
 		err = a.cmdRun(ctx, rest)
+	case "compass":
+		err = a.cmdCompass(ctx, rest)
 	case "explain":
 		err = a.cmdExplain(ctx, rest)
 	case "outbox":

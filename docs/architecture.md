@@ -51,6 +51,10 @@ queue, `pass.json` or `coverage.json`. It may contact source APIs to collect; it
 outbox, the hold queue and the cursor, so it shows what a send pass would do next. Without `--once` or `--first`, the
 passes repeat on the source loops below, and a dry run still writes nothing.
 
+`beacon compass` (`internal/compass`) is a separate, shorter path: collect, turn items into events, and hand them to the
+local `compass` program (DEC-148). It takes only step 1, from the position Compass keeps, and shares nothing with the
+steps after it.
+
 ## Source loops
 
 `beacon run --once` makes one pass over every source in turn. The running agent instead runs each source on its own
